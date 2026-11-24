@@ -1,5 +1,8 @@
 import os
 import re
+import shutil
+import tempfile
+import threading
 import time
 from datetime import datetime
 from PyQt6.QtCore import pyqtSignal, QObject
@@ -12,13 +15,109 @@ from .utils import (
 
 class UnlockSignals(QObject):
     log = pyqtSignal(str, str, bool)    # (device_sn, message, is_error)
+    prompt = pyqtSignal(str, str)       # (device_sn, message) 红色高亮提醒
     finished = pyqtSignal(str, bool, str)  # (device_sn, success, message)
+
+
+class UnlockWaveGate:
+    """Stagger unlock-command dispatch across devices in a batch.
+
+    The unlock confirmation appears on the device screen and waits for a
+    volume-key press. With four devices the operator cannot react to every
+    prompt at once, so devices are split into waves of `batch_size`
+    following the order of the selected device list. Wave 0 sends its
+    unlock commands together as soon as the devices reach the unlock step;
+    each later wave waits `interval` seconds after wave 0, leaving the
+    operator time to confirm the previous pair.
+    """
+
+    def __init__(self, device_count, batch_size=2, interval=5.0, start_timeout=20.0):
+        self._batch_size = max(1, int(batch_size))
+        self._interval = max(0.0, float(interval))
+        # If no wave-0 device ever reaches the unlock step (already
+        # unlocked or failed early), later waves must not block forever.
+        self._start_timeout = max(0.0, float(start_timeout))
+        self._wave0_expected = min(self._batch_size, max(0, int(device_count)))
+        self._lock = threading.Lock()
+        self._wave0_start = None
+        self._abandoned = set()     # wave-0 device indices that will not send
+
+    @property
+    def batch_size(self):
+        return self._batch_size
+
+    @property
+    def interval(self):
+        return self._interval
+
+    def wave_for(self, device_index):
+        return max(0, int(device_index)) // self._batch_size
+
+    def _mark_wave0_start(self):
+        with self._lock:
+            if self._wave0_start is None:
+                self._wave0_start = time.monotonic()
+
+    def abandon(self, device_index):
+        """Mark a wave-0 device that will not dispatch an unlock command.
+
+        Devices that are already unlocked, fail before the unlock step or
+        are skipped as busy never reach `wait_turn`. Once every wave-0
+        device is gone, later waves must not wait for a start that will
+        never happen.
+        """
+        index = max(0, int(device_index))
+        if index >= self._batch_size:
+            return
+        with self._lock:
+            self._abandoned.add(index)
+            if self._wave0_start is None and \
+                    len(self._abandoned) >= self._wave0_expected:
+                # No first-wave prompt will ever appear: let later waves
+                # dispatch without the extra delay.
+                self._wave0_start = time.monotonic() - self._interval
+
+    def wait_turn(self, device_index, cancelled=lambda: False):
+        """Block until this device may dispatch its unlock command.
+
+        Returns True when the command may be sent, False when the operation
+        was cancelled while waiting.
+        """
+        if self._interval <= 0:
+            return not cancelled()
+
+        wave = self.wave_for(device_index)
+        if wave == 0:
+            self._mark_wave0_start()
+            return not cancelled()
+
+        give_up_at = time.monotonic() + self._start_timeout
+        while True:
+            with self._lock:
+                wave0_start = self._wave0_start
+            if wave0_start is not None:
+                break
+            if cancelled():
+                return False
+            if time.monotonic() >= give_up_at:
+                return not cancelled()
+            time.sleep(0.1)
+
+        dispatch_at = wave0_start + wave * self._interval
+        while True:
+            if cancelled():
+                return False
+            remaining = dispatch_at - time.monotonic()
+            if remaining <= 0:
+                return True
+            time.sleep(min(0.1, remaining))
 
 
 class UnlockRunner:
     """Runs unlock operations in a background thread."""
 
-    def __init__(self, signals, device_sn, adb_path, pem_path=None, log_file=None, log_path=None):
+    def __init__(self, signals, device_sn, adb_path, pem_path=None, log_file=None, log_path=None,
+                 unlock_gate=None, unlock_index=0):
         self.signals = signals
         self.device_sn = device_sn
         self.adb_path = adb_path
@@ -27,6 +126,8 @@ class UnlockRunner:
         self._log_file = log_file       # session-scoped file handle (owned by Autounlock)
         self._log_path = log_path
         self._owns_log_file = False     # True only when we created the file ourselves
+        self._unlock_gate = unlock_gate  # shared wave gate for multi-device unlocks
+        self._unlock_index = unlock_index
 
     def cancel(self):
         self._cancelled = True
@@ -69,6 +170,12 @@ class UnlockRunner:
             self.signals.log.emit(self.device_sn, msg, is_error)
         self._write_to_file(msg)
 
+    def _prompt(self, msg):
+        """Emit a red highlighted alert to the UI log (no FAILED prefix)."""
+        if not self._cancelled:
+            self.signals.prompt.emit(self.device_sn, msg)
+        self._write_to_file(msg)
+
     def _log_clean(self, msg):
         """Log fastboot output, highlighting any non-OKAY lines in red."""
         if not msg:
@@ -88,15 +195,14 @@ class UnlockRunner:
             else:
                 self._log(stripped)
 
-    def _run(self, cmd, timeout=30, log_cmd=True):
+    def _run(self, cmd, timeout=30, log_cmd=True, cwd=None):
         if log_cmd:
             if isinstance(log_cmd, str):
                 self._log(f"> {log_cmd}")
-            elif len(cmd) > 1 and '/' in str(cmd[-1]):
-                self._log(f"> {' '.join(cmd[:-1])}\n  {cmd[-1]}")
             else:
+                # 完整命令单行输出，避免文件参数换行后看起来像没传参
                 self._log(f"> {' '.join(cmd)}")
-        return _run_command(cmd, timeout)
+        return _run_command(cmd, timeout, cwd=cwd)
 
     def _get_fastboot_serials(self, fastboot):
         """Return serials of devices in fastboot/fastbootd mode.
@@ -104,7 +210,7 @@ class UnlockRunner:
         Newer platform-tools report fastbootd devices with state `fastbootd`,
         while the bundled fastboot 29 reports them as `fastboot`.
         """
-        rc, out, err = self._run([fastboot, 'devices'], timeout=10, log_cmd=False)
+        rc, out, err = self._run([fastboot, 'devices'], timeout=10)
         serials = []
         for line in out.splitlines():
             parts = line.split()
@@ -123,7 +229,7 @@ class UnlockRunner:
         """
         adb_states = {}
         if self.adb_path:
-            rc, out, err = self._run([self.adb_path, 'devices'], timeout=10, log_cmd=False)
+            rc, out, err = self._run([self.adb_path, 'devices'], timeout=10)
             for line in out.splitlines():
                 parts = line.split()
                 if len(parts) >= 2 and parts[1] != 'offline':
@@ -172,6 +278,25 @@ class UnlockRunner:
             return True
         return False
 
+    def _wait_unlock_turn(self):
+        """Wait for this device's wave before sending the unlock command.
+
+        Devices are paired in the order they were selected: the first pair
+        dispatches together, and each later pair waits for the interval so
+        the operator can press the volume key on the previous pair first.
+        """
+        if self._unlock_gate is None:
+            return True
+        wave = self._unlock_gate.wave_for(self._unlock_index)
+        if wave > 0 and self._unlock_gate.interval > 0:
+            self._log(
+                f"[排队] 第 {wave + 1} 批设备：等待前一批解锁命令下发后 "
+                f"{self._unlock_gate.interval:g}s 再发送解锁命令..."
+            )
+        return self._unlock_gate.wait_turn(
+            self._unlock_index, cancelled=lambda: self._cancelled
+        )
+
     def _run_unlock_once(self, cmd, cmd_timeout=60):
         """Send the unlock command exactly once.
 
@@ -186,7 +311,11 @@ class UnlockRunner:
         """
         if self._cancelled:
             return False
+        if not self._wait_unlock_turn():
+            return None
 
+        # 红色高亮提醒：解锁确认提示会出现在设备屏幕上，需立即按音量键
+        self._prompt("请注意设备解锁提示，按音量上键或音量下键解锁！")
         self._log(f"[执行] fastboot {' '.join(cmd[3:])}...")
         # Give the user time to press the volume key and the bootloader
         # time to finish the auth flow (~10s on MTK).
@@ -245,12 +374,17 @@ class UnlockRunner:
                 return None
             time.sleep(0.5)
 
+        self._log("执行 erase userdata 验证解锁状态...")
         rc, out, err = self._run(
             [fastboot, '-s', self.device_sn, 'erase', 'userdata'],
             timeout=60,
         )
         combined = (out + err).strip()
         lowered = combined.lower()
+        if rc == -1:
+            self._log("[WARNING] erase userdata 超时/设备无响应，设备可能正在重启；"
+                      "请重启手机后确认是否已解锁", is_error=True)
+            return None
         if re.search(r'flashing lock flag is locked|unlock it first'
                      r'|in\s+lock(?:ed)?\s+state|no support by lock control',
                      lowered):
@@ -323,7 +457,6 @@ class UnlockRunner:
             if self._check_device_unlocked(fastboot, 'mtk') is True:
                 self._done(True, "设备已解锁，无需重复解锁")
                 return
-            self._log("[重要] 设备屏幕将出现解锁确认提示，见到提示请立刻按音量上键！")
 
             cmd = [fastboot, '-s', self.device_sn, 'flashing', 'unlock']
             self._run_unlock_once(cmd, cmd_timeout=40)
@@ -390,13 +523,13 @@ class UnlockRunner:
             self._log("步骤 3/5: 获取 identifier token...")
             token = self._get_identifier_token(fastboot)
             if not token:
-                self._done(False, "获取 identifier token 失败")
+                self._done(False, "获取 identifier token 失败（设备可能不支持展讯解锁命令）")
                 return
             self._log(f"获取到 token (长度: {len(token)})")
 
             self._log("步骤 4/5: 签名 token...")
             try:
-                _sign_identifier_token(token, pem, sign_bin)
+                self._sign_token(token, pem, sign_bin)
                 self._log("签名完成")
             except Exception as e:
                 self._log(f"[ERROR] 签名失败: {e}")
@@ -404,7 +537,6 @@ class UnlockRunner:
                 return
 
             self._log("步骤 5/5: 执行解锁并验证...")
-            self._log("[重要] 设备屏幕将出现解锁确认提示，见到提示请立刻按音量下键！")
 
             cmd = [fastboot, '-s', self.device_sn, 'flashing', 'unlock_bootloader', sign_bin]
             self._run_unlock_once(cmd)
@@ -425,21 +557,99 @@ class UnlockRunner:
         except Exception as e:
             self._done(False, f"展讯解锁异常: {e}")
 
+    def resend_unlock(self, platform):
+        """Re-send the unlock command once, without rebooting (manual retry).
+
+        Triggered per device by the 「重新发送解锁命令」 button. The unlock
+        confirmation only appears in the bootloader, so the device must
+        already be in fastboot/bootloader mode; this neither reboots the
+        device nor re-runs the full unlock flow. Success is still judged by
+        `fastboot erase userdata`, the same as the full flow.
+        """
+        self._open_log()
+        label = 'MTK' if platform == 'mtk' else '展讯'
+        try:
+            fastboot = _get_fastboot_path()
+            if not fastboot:
+                self._done(False, "未找到 fastboot 工具，请将 fastboot 放入 unlock/ 目录")
+                return
+
+            self._log(f"=== 重新发送{label}解锁命令 ===")
+
+            if self.device_sn not in self._get_fastboot_serials(fastboot):
+                self._log("[ERROR] 设备不在 fastboot/bootloader 模式，无法重发解锁命令；"
+                          "请先执行解锁让设备进入 bootloader 后再试", is_error=True)
+                self._done(False, "设备不在 fastboot 模式，无法重发解锁命令")
+                return
+
+            if platform == 'spd':
+                pem = self.pem_path
+                if not pem or not os.path.isfile(pem):
+                    default_pem = os.path.join(_get_unlock_dir(), 'rsa4096_vbmeta.pem')
+                    if os.path.isfile(default_pem):
+                        pem = default_pem
+                        self._log(f"[INFO] 未选择 PEM 文件，使用默认: {default_pem}")
+                    else:
+                        self._done(False, "未选择展讯解锁文件(.pem)，请先选择 PEM 文件")
+                        return
+                self._log(f"使用 PEM: {pem}")
+
+                sign_bin = os.path.join(
+                    _get_unlock_dir(),
+                    f'sign_{self.device_sn.replace(":", "_")}.bin')
+                token = self._get_identifier_token(fastboot)
+                if not token:
+                    self._done(False, "获取 identifier token 失败（设备可能不支持展讯解锁命令）")
+                    return
+                self._log(f"获取到 token (长度: {len(token)})")
+                try:
+                    self._sign_token(token, pem, sign_bin)
+                    self._log("签名完成")
+                except Exception as e:
+                    self._log(f"[ERROR] 签名失败: {e}")
+                    self._done(False, "签名 token 失败")
+                    return
+
+                self._run_unlock_once(
+                    [fastboot, '-s', self.device_sn, 'flashing',
+                     'unlock_bootloader', sign_bin])
+                try:
+                    os.remove(sign_bin)
+                except OSError:
+                    pass
+            else:
+                self._run_unlock_once(
+                    [fastboot, '-s', self.device_sn, 'flashing', 'unlock'],
+                    cmd_timeout=40)
+
+            result = self._verify_unlocked_via_erase(fastboot)
+            if result is True:
+                self._done(True, f"{label} 解锁完成")
+            elif result is None:
+                self._done(False, f"{label} 解锁结果无法确认: 解锁命令已重发一次，"
+                                  "设备可能正在重启，请查看设备屏幕/重启后确认")
+            else:
+                self._done(False, f"{label} 解锁失败: 设备仍未解锁，请检查设备状态后重试")
+        except Exception as e:
+            self._done(False, f"重发解锁命令异常: {e}")
+
     def _wait_fastboot_device(self, timeout_sec):
         fastboot = _get_fastboot_path()
         if not fastboot:
             return False
-        waited = 0
-        while waited < timeout_sec and not self._cancelled:
+        start = time.monotonic()
+        next_log = 0
+        # Poll frequently so devices of the same batch are detected at
+        # nearly the same time; keep the wait message at a 3s cadence.
+        while not self._cancelled and time.monotonic() - start < timeout_sec:
             if self.device_sn in self._get_fastboot_serials(fastboot):
                 self._log(f"检测到 fastboot 设备: {self.device_sn} fastboot")
                 return True
-            self._log(f"等待 fastboot 设备... ({waited}s)")
-            for _ in range(30):
-                if self._cancelled:
-                    return False
-                time.sleep(0.1)
-            waited += 3
+            elapsed = int(time.monotonic() - start)
+            if elapsed >= next_log:
+                self._log(f"等待 fastboot 设备... ({elapsed}s)")
+                next_log = elapsed + 3
+            time.sleep(0.5)
         return False
 
     def _get_identifier_token(self, fastboot_path):
@@ -449,30 +659,77 @@ class UnlockRunner:
             timeout=30
         )
         combined = (out + err).strip()
-        if rc != 0 and not combined:
-            self._log(f"[ERROR] 获取 token 失败: {err.strip() or out.strip()}")
+
+        # 原始输出始终记录，便于和手动命令的结果核对
+        self._log(f"[DEBUG] token 原始输出:\n{combined or '(无输出)'}")
+
+        if rc != 0:
+            self._log(f"[ERROR] 获取 identifier token 失败（fastboot 返回 {rc}）",
+                      is_error=True)
+            if re.search(r'unknown command|not supported|unrecognized',
+                         combined, re.IGNORECASE):
+                self._log("[提示] 该 bootloader 不支持 oem get_identifier_token，"
+                          "设备可能不是展讯平台，请改用 MTK 解锁方式", is_error=True)
             return None
 
-        lines = combined.split('\n')
-        token = ''
-        for line in lines:
+        parts = []
+        for line in combined.split('\n'):
             line = line.strip().replace('\r', '')
             if not line:
                 continue
-            if re.match(r'^OKAY\b', line, re.IGNORECASE):
-                break
+            if re.match(r'^(OKAY|FAILED|FINISHED)\b', line, re.IGNORECASE):
+                continue
             line = re.sub(r'^\(bootloader\)\s*', '', line)
             line = re.sub(r'^Identifier token:\s*', '', line, flags=re.IGNORECASE)
-            if line.upper() in ('OKAY', 'FAILED', 'FINISHED'):
-                continue
-            hex_only = re.sub(r'[^0-9a-fA-F]', '', line)
-            if hex_only:
-                token += hex_only
+            compact = re.sub(r'\s+', '', line)
+            # 只接受纯十六进制行，避免把报错文本里的 a-f 当成 token
+            if compact and re.fullmatch(r'[0-9a-fA-F]+', compact):
+                parts.append(compact)
 
+        token = ''.join(parts)
         self._log(f"解析到 token 长度: {len(token)}")
-        if not token:
-            self._log(f"[DEBUG] 原始输出(stdout+stderr):\n{combined}")
-        return token if len(token) >= 10 else None
+
+        if len(token) < 10:
+            self._log("[ERROR] 未解析到有效的 identifier token，中止解锁", is_error=True)
+            return None
+        if len(token) % 2 != 0:
+            self._log(f"[ERROR] token 不是偶数个十六进制字符，中止解锁: {token}",
+                      is_error=True)
+            return None
+
+        self._log(f"解析到 token: {token}")
+        return token
+
+    def _sign_token(self, token, pem, sign_bin):
+        """Sign the identifier token with the pem, via the bundled script first.
+
+        `signidentifier_unlockbootloader.sh` is one of the documented 展讯解锁
+        commands, so it is executed (and its command line logged) whenever
+        bash is available. Only when bash/script is missing or fails does the
+        tool fall back to the in-process equivalent signing.
+        """
+        script = os.path.join(_get_unlock_dir(), 'signidentifier_unlockbootloader.sh')
+        if os.path.isfile(script) and shutil.which('bash'):
+            # 脚本会在当前目录写 identifier/padding 临时文件，用独立目录
+            # 避免多台设备同时签名时互相覆盖
+            work_dir = tempfile.mkdtemp(prefix='spd_sign_')
+            try:
+                rc, out, err = self._run(
+                    ['bash', script, token, pem, sign_bin],
+                    timeout=60, cwd=work_dir)
+            finally:
+                shutil.rmtree(work_dir, ignore_errors=True)
+            for line in (out + err).strip().splitlines():
+                if re.search(r'records (in|out)$|bytes copied,', line):
+                    continue
+                self._log(line)
+            if rc == 0 and os.path.isfile(sign_bin) and os.path.getsize(sign_bin) > 0:
+                return
+            self._log(f"[WARNING] 签名脚本未生成有效的签名文件（返回 {rc}），"
+                      "改用内置签名", is_error=True)
+        else:
+            self._log("[INFO] 未找到 bash 或 signidentifier_unlockbootloader.sh，使用内置签名")
+        _sign_identifier_token(token, pem, sign_bin)
 
     def _reboot_to(self, fastboot, target):
         """Reboot to target mode using the command that matches the current mode
@@ -496,7 +753,7 @@ class UnlockRunner:
 
     def _check_fastboot_device(self, fastboot):
         """Check if device is currently in fastboot mode."""
-        rc, out, err = self._run([fastboot, 'devices'], timeout=10, log_cmd=False)
+        rc, out, err = self._run([fastboot, 'devices'], timeout=10)
         for line in out.strip().split('\n'):
             if line.strip() and self.device_sn in line:
                 return True
@@ -726,6 +983,10 @@ class UnlockRunner:
             self._done(False, f"刷入 vendor_boot 异常: {e}")
 
     def _done(self, success, message):
+        if self._unlock_gate is not None:
+            # This device stopped without sending an unlock command (or has
+            # already sent it); either way it no longer gates later waves.
+            self._unlock_gate.abandon(self._unlock_index)
         if not self._cancelled:
             self._log(f"=== {'成功' if success else '失败'}: {message} ===")
             self.signals.finished.emit(self.device_sn, success, message)

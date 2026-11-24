@@ -39,12 +39,12 @@ def get_fastboot_path():
     return None
 
 
-def run_command(cmd, timeout=30):
+def run_command(cmd, timeout=30, cwd=None):
     """Run a command and return (returncode, stdout, stderr)."""
     try:
         result = subprocess.run(
             cmd, capture_output=True, text=True, timeout=timeout,
-            shell=False
+            shell=False, cwd=cwd
         )
         return result.returncode, result.stdout, result.stderr
     except subprocess.TimeoutExpired:

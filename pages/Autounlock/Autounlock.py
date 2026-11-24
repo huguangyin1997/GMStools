@@ -8,8 +8,8 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt, QTimer, QEvent
 from ..Ctsverifierdb.device_manager import DeviceManager
-from .utils import _get_fastboot_path, _get_unlock_dir, _run_command, get_app_dir
-from .runner import UnlockSignals, UnlockRunner
+from .utils import _run_command, get_app_dir
+from .runner import UnlockSignals, UnlockRunner, UnlockWaveGate
 from .dialogs import show_styled_message
 from .device_panel import DeviceListPopup, build_device_panels, get_fastboot_devices, get_adb_devices
 
@@ -21,6 +21,9 @@ class Autounlock(QWidget):
         self.selected_devices = []
         self.all_devices = []
         self._active_workers = []
+        self._last_unlock_platform = {}   # device_sn -> 'mtk' / 'spd'
+        self._resend_ready = set()        # device_sn whose last unlock failed -> 重发可用
+        self._resend_buttons = {}         # device_sn -> 重发按钮
         self._device_logs = {}
         self._device_log_buffers = {}
         self._device_log_files = {}   # device_sn -> open file handle (session-scoped)
@@ -168,6 +171,10 @@ class Autounlock(QWidget):
             }
             QPushButton:hover { color: black;   }
             QPushButton:pressed { background-color: #2E6AA8; }
+            QPushButton:disabled {
+                background-color: #cdd3d8;
+                color: #8a939b;
+            }
         """
 
     def _flash_button_green(self, button, original_style):
@@ -200,12 +207,23 @@ class Autounlock(QWidget):
         The serial must match exactly — a different fastboot serial is a
         different device and is never used.
         """
+        # 解锁/刷机/验证还在执行时不允许插入重启命令，避免两个 fastboot
+        # 进程同时操作同一台设备导致卡死
+        if self._is_device_busy(sn):
+            self.add_status_message(f"{sn}: 正在执行解锁/刷机操作，已忽略重启请求")
+            self._log_to_device(sn, "[警告] 有操作正在执行，已忽略重启请求，请等待完成")
+            return
+
+        if adb_path:
+            self._log_to_device(sn, f"> {adb_path} devices")
         adb_states = get_adb_devices(adb_path)
+        if fastboot:
+            self._log_to_device(sn, f"> {fastboot} devices")
         fb_devices = get_fastboot_devices()
 
         if adb_states.get(sn) == 'device':
             self.add_status_message(f"{sn}: 设备在 ADB 模式 (device)，执行 adb reboot...")
-            self._log_to_device(sn, "检测到 ADB 模式 (device)，执行 adb reboot")
+            self._log_to_device(sn, f"> {adb_path} -s {sn} reboot")
             rc, out, err = _run_command([adb_path, '-s', sn, 'reboot'], timeout=30)
             if rc != 0 and err:
                 self.add_status_message(f"{sn}: adb 重启失败 - {err.strip()}")
@@ -217,7 +235,7 @@ class Autounlock(QWidget):
 
         if sn in fb_devices:
             self.add_status_message(f"{sn}: 设备在 fastboot 模式 (fastboot)，执行 fastboot reboot...")
-            self._log_to_device(sn, "检测到 fastboot 模式 (fastboot)，执行 fastboot reboot")
+            self._log_to_device(sn, f"> {fastboot} -s {sn} reboot")
             rc, out, err = _run_command([fastboot, '-s', sn, 'reboot'], timeout=30)
             if rc == 0 or 'okay' in (out + err).lower():
                 self.add_status_message(f"{sn}: fastboot 重启命令已发送")
@@ -265,6 +283,7 @@ class Autounlock(QWidget):
         self.rebuild_display_boxes()
 
     def rebuild_display_boxes(self):
+        self._resend_buttons.clear()
         if not self.selected_devices:
             self._device_logs.clear()
             while self.display_layout.count():
@@ -305,8 +324,11 @@ class Autounlock(QWidget):
             self.display_layout, self.selected_devices,
             self._device_logs, self._device_log_buffers,
             self.get_button_style, self._reboot_single_device,
+            self._resend_unlock, self._resend_buttons, self._resend_ready,
             lambda: adb_path
         )
+        for sn in self.selected_devices:
+            self._refresh_resend_tooltip(sn)
 
     def refresh_device_list(self):
         try:
@@ -364,6 +386,24 @@ class Autounlock(QWidget):
             self.file_path_edit.setText(file_path)
             self.add_status_message(f"已选择文件: {file_path}")
 
+    def _get_selected_pem(self):
+        """Return the selected .pem path, or None when none is selected.
+
+        展讯解锁必须先用「展讯解锁文件」按钮选择 PEM 文件：文件框为空或
+        不是 .pem 时只提示，不自动打开文件框，也不使用默认文件。
+        """
+        path = self.file_path_edit.text().strip()
+        if path.lower().endswith('.pem') and os.path.isfile(path):
+            return path
+        show_styled_message(
+            self, "未选择解锁文件",
+            "展讯解锁需要选择 PEM 签名文件。\n\n"
+            "请点击「展讯解锁文件」按钮选择 .pem 文件，\n"
+            "然后再点击「展讯解锁」。",
+            "warning"
+        )
+        return None
+
     # ---------- unlock operations ----------
 
     def _check_devices_selected(self):
@@ -412,9 +452,14 @@ class Autounlock(QWidget):
                 return True
         return False
 
-    def _start_unlock_thread(self, device_sn, unlock_method, description):
+    def _start_unlock_thread(self, device_sn, unlock_method, description,
+                             unlock_gate=None, unlock_index=0,
+                             unlock_kind=None):
+        """unlock_kind: 'unlock' (完整解锁流程), 'resend' (重发) or None (刷机)。"""
         # Prevent starting a new operation on a device that's already busy
         if self._is_device_busy(device_sn):
+            if unlock_gate is not None:
+                unlock_gate.abandon(unlock_index)
             self._log_to_device(device_sn, f"[警告] 设备 {device_sn} 已有操作正在执行，跳过本次 {description}")
             self.add_status_message(f"{device_sn}: 已有操作正在执行，跳过 {description}")
             return False
@@ -428,11 +473,18 @@ class Autounlock(QWidget):
             return False
 
         log_file, log_path = self._ensure_device_log_file(device_sn)
-        runner = UnlockRunner(signals, device_sn, adb_path, pem_path, log_file, log_path)
+        runner = UnlockRunner(signals, device_sn, adb_path, pem_path, log_file, log_path,
+                              unlock_gate=unlock_gate, unlock_index=unlock_index)
         self._active_workers.append(runner)
+        if unlock_kind is not None:
+            # 新的解锁尝试开始，结果出来前重发按钮保持置灰
+            self._set_resend_available(device_sn, False)
 
         signals.log.connect(self._on_device_log)
-        signals.finished.connect(lambda sn, ok, msg, r=runner, s=signals: self._cleanup_worker(sn, ok, msg, r, s))
+        signals.prompt.connect(self._on_device_prompt)
+        signals.finished.connect(
+            lambda sn, ok, msg, r=runner, s=signals, k=unlock_kind:
+            self._cleanup_worker(sn, ok, msg, r, s, k))
 
         thread = threading.Thread(
             target=unlock_method,
@@ -444,23 +496,78 @@ class Autounlock(QWidget):
         self._log_to_device(device_sn, f"开始 {description}: {device_sn}")
         return True
 
-    def _cleanup_worker(self, device_sn, success, message, runner, signals):
+    def _cleanup_worker(self, device_sn, success, message, runner, signals,
+                        unlock_kind=None):
         self._on_unlock_finished(device_sn, success, message)
+        if unlock_kind is not None:
+            # 解锁失败后允许重发；成功后设备已解锁，重发按钮保持置灰
+            self._set_resend_available(device_sn, not success)
         try:
             signals.log.disconnect()
+            signals.prompt.disconnect()
             signals.finished.disconnect()
         except Exception:
             pass
         if runner in self._active_workers:
             self._active_workers.remove(runner)
 
+    def _refresh_resend_tooltip(self, device_sn):
+        """Show which platform's unlock command the 解锁 button will send."""
+        button = self._resend_buttons.get(device_sn)
+        platform = self._last_unlock_platform.get(device_sn)
+        if button is None or platform is None:
+            return
+        label = 'MTK' if platform == 'mtk' else '展讯'
+        button.setToolTip(
+            f"重新发送{label}解锁命令到 {device_sn}\n"
+            "（解锁失败后可用；设备需处于 bootloader/fastboot 模式）")
+
+    def _set_resend_available(self, device_sn, available):
+        """Enable/disable the 重发解锁命令 button for one device."""
+        if available:
+            self._resend_ready.add(device_sn)
+        else:
+            self._resend_ready.discard(device_sn)
+        button = self._resend_buttons.get(device_sn)
+        if button is not None:
+            button.setEnabled(available)
+
+    def _resend_unlock(self, device_sn):
+        """Re-send the unlock command for one device (per-panel button).
+
+        The platform is taken from the last unlock started on this device,
+        so a device that never ran an unlock this session has no command to
+        re-send.
+        """
+        platform = self._last_unlock_platform.get(device_sn)
+        if platform is None:
+            show_styled_message(
+                self, "无法重发解锁命令",
+                "本次运行中该设备尚未执行过解锁操作。\n\n"
+                "请先点击「MTK解锁」或「展讯解锁」，之后再使用重发按钮。",
+                "warning"
+            )
+            return
+        if platform == 'spd' and not self._get_selected_pem():
+            return
+        label = 'MTK' if platform == 'mtk' else '展讯'
+        self._start_unlock_thread(
+            device_sn, lambda r: r.resend_unlock(platform),
+            f"重新发送{label}解锁命令", unlock_kind='resend')
+
     def on_mtk_unlock(self):
         if not self._check_devices_selected():
             return
         self.add_status_message("开始 MTK 解锁...")
         started, skipped = 0, 0
-        for sn in self.selected_devices:
-            if self._start_unlock_thread(sn, lambda r: r.run_mtk_unlock(), "MTK解锁"):
+        # 每 2 台一批下发解锁命令，后一批晚 5s，给人留出按音量键确认的时间
+        gate = UnlockWaveGate(len(self.selected_devices), batch_size=2, interval=5.0)
+        for index, sn in enumerate(self.selected_devices):
+            if self._start_unlock_thread(
+                    sn, lambda r: r.run_mtk_unlock(), "MTK解锁",
+                    unlock_gate=gate, unlock_index=index, unlock_kind='unlock'):
+                self._last_unlock_platform[sn] = 'mtk'
+                self._refresh_resend_tooltip(sn)
                 started += 1
             else:
                 skipped += 1
@@ -470,24 +577,18 @@ class Autounlock(QWidget):
     def on_spd_unlock(self):
         if not self._check_devices_selected():
             return
-        pem = self.file_path_edit.text().strip()
-        if not pem:
-            default_pem = os.path.join(_get_unlock_dir(), 'rsa4096_vbmeta.pem')
-            if os.path.isfile(default_pem):
-                self.add_status_message(f"未选择 PEM 文件，将使用默认: {default_pem}")
-            else:
-                show_styled_message(
-                    self, "未选择解锁文件",
-                    "展讯解锁需要选择 PEM 签名文件。\n\n"
-                    "请点击「展讯解锁文件」按钮选择 .pem 文件，\n"
-                    "或将 rsa4096_vbmeta.pem 放入 unlock/ 目录。",
-                    "warning"
-                )
-                return
+        if not self._get_selected_pem():
+            return
         self.add_status_message("开始展讯解锁...")
         started, skipped = 0, 0
-        for sn in self.selected_devices:
-            if self._start_unlock_thread(sn, lambda r: r.run_spd_unlock(), "展讯解锁"):
+        # 每 2 台一批下发解锁命令，后一批晚 5s，给人留出按音量键确认的时间
+        gate = UnlockWaveGate(len(self.selected_devices), batch_size=2, interval=5.0)
+        for index, sn in enumerate(self.selected_devices):
+            if self._start_unlock_thread(
+                    sn, lambda r: r.run_spd_unlock(), "展讯解锁",
+                    unlock_gate=gate, unlock_index=index, unlock_kind='unlock'):
+                self._last_unlock_platform[sn] = 'spd'
+                self._refresh_resend_tooltip(sn)
                 started += 1
             else:
                 skipped += 1
@@ -539,13 +640,21 @@ class Autounlock(QWidget):
     def _on_device_log(self, device_sn, message, is_error=False):
         self._log_to_device(device_sn, message, is_error)
 
-    def _log_to_device(self, device_sn, message, is_error=False):
+    def _on_device_prompt(self, device_sn, message):
+        self._log_to_device(device_sn, message, is_prompt=True)
+
+    def _log_to_device(self, device_sn, message, is_error=False, is_prompt=False):
         timestamp = datetime.now().strftime("%H:%M:%S")
         safe_msg = html.escape(message).replace('\n', '<br>')
         if is_error:
             line = (
                 f'<span style="color: #FF0000; font-weight: bold;'
                 f' font-size: 14px;">[{timestamp}] FAILED -> {safe_msg}</span>'
+            )
+        elif is_prompt:
+            line = (
+                f'<span style="color: #FF0000; font-weight: bold;'
+                f' font-size: 16px;">[{timestamp}] {safe_msg}</span>'
             )
         else:
             line = f'<span style="color: #333; font-size: 12px;">[{timestamp}] {safe_msg}</span>'
