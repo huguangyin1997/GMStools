@@ -184,7 +184,33 @@ class SMR_Analyzer:
         else:
             result_text += f"  ❌ FAIL: {mainline_message}\n"
         result_text += "\n"
-        
+
+        # Kernel版本对比（来自test_result.xml的device_kernel_info）
+        mr_kernel_info = self.info_extractor.extract_kernel_version(mr_dir)
+        smr_kernel_info = self.info_extractor.extract_kernel_version(smr_dir)
+
+        kernel_result = "PASS"
+        if mr_kernel_info == "未找到" or smr_kernel_info == "未找到":
+            kernel_result = "FAIL"
+            kernel_message = "未找到Kernel版本信息 (test_result.xml中的device_kernel_info)"
+        elif mr_kernel_info != smr_kernel_info:
+            kernel_result = "FAIL"
+            kernel_message = "Kernel版本不一致"
+        else:
+            kernel_message = "Kernel版本严格一致"
+
+        result_text += "Kernel版本对比:\n"
+        result_text += f"  MR Kernel:  {mr_kernel_info}\n"
+        result_text += f"  SMR Kernel: {smr_kernel_info}\n"
+        if kernel_result == "PASS":
+            result_text += f"  ✅ PASS: {kernel_message}\n"
+        else:
+            result_text += f"  ❌ FAIL: {kernel_message}\n"
+            if mr_kernel_info != "未找到" and smr_kernel_info != "未找到":
+                result_text += f"     MR:  {mr_kernel_info}\n"
+                result_text += f"     SMR: {smr_kernel_info}\n"
+        result_text += "\n"
+
         # 对比Fingerprint信息
         fingerprint_result_text, fingerprint_result = self.comparator.compare_fingerprint_info(
             mr_fingerprint, smr_generic_info
@@ -195,7 +221,8 @@ class SMR_Analyzer:
         all_check_results = {
             "Base_OS Fingerprint": fingerprint_result,
             "GMS包版本": gms_result,
-            "Mainline版本": mainline_result
+            "Mainline版本": mainline_result,
+            "Kernel版本": kernel_result
         }
         
         # 初始化feature和package结果状态
@@ -288,8 +315,9 @@ class SMR_Analyzer:
             # 按特定顺序显示检查项
             display_order = [
                 "Base_OS Fingerprint",
-                "GMS包版本", 
+                "GMS包版本",
                 "Mainline版本",
+                "Kernel版本",
                 "Feature DeviceInfo",
                 "Package DeviceInfo"
             ]

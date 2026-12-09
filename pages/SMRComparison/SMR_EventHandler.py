@@ -207,6 +207,13 @@ class SMR_EventHandler:
                 output += f"  SMR: {smr_ml.get('type', 'N/A')} - {smr_ml.get('version', 'N/A')}\n"
                 output += f"  一致: {'✅ 是' if result.mainline_check_pass else '❌ 否'}\n\n"
 
+            kernel = result.details.get("kernel", {})
+            if kernel:
+                output += "Kernel版本:\n"
+                output += f"  MR:  {kernel.get('mr_version', 'N/A')}\n"
+                output += f"  SMR: {kernel.get('smr_version', 'N/A')}\n"
+                output += f"  一致: {'✅ 是' if result.kernel_check_pass else '❌ 否'}\n\n"
+
             output += "=" * 50 + "\n"
             if result.can_use_vba:
                 output += "✅ 最终判定: 可以走VBA快速通道"

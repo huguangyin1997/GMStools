@@ -18,6 +18,7 @@ class SMR_InfoExtractor:
 
         categorized = {
             "html": [],
+            "test_result_xml": [],
             "genericdeviceinfo": [],
             "propertydeviceinfo": [],
             "mainlinedeviceinfo": [],
@@ -29,6 +30,8 @@ class SMR_InfoExtractor:
                 fp = os.path.join(root, f)
                 if low.endswith('.html'):
                     categorized["html"].append(fp)
+                elif low == 'test_result.xml':
+                    categorized["test_result_xml"].append(fp)
                 elif low == 'genericdeviceinfo.deviceinfo.json':
                     categorized["genericdeviceinfo"].append(fp)
                 elif low == 'propertydeviceinfo.deviceinfo.json':
@@ -85,7 +88,60 @@ class SMR_InfoExtractor:
                 print(f"读取HTML文件 {html_file} 时出错: {e}")
         
         return fingerprint
-    
+
+    def extract_kernel_version(self, directory):
+        """从test_result.xml的<Build>节点中提取Kernel版本(device_kernel_info)"""
+        kernel_info = "未找到"
+
+        xml_files = self._get_dir_files(directory)["test_result_xml"][:]
+        # 优先使用层级最浅的test_result.xml（VBA报告根目录/Full Test顶层报告）
+        xml_files.sort(key=lambda x: (x.count(os.sep), x))
+
+        for xml_file in xml_files:
+            try:
+                info = self._read_kernel_info_from_test_result(xml_file)
+                if info:
+                    return info
+            except Exception as e:
+                print(f"读取test_result.xml {xml_file} 时出错: {e}")
+
+        return kernel_info
+
+    @staticmethod
+    def _read_kernel_info_from_test_result(xml_file):
+        """解析test_result.xml，返回device_kernel_info属性值；未找到返回None。
+
+        <Build>节点位于报告头部，先只读取文件头部做匹配，
+        避免解析超大的test_result.xml（CTS报告可达数百MB）。
+        """
+        head_size = 1024 * 1024
+        try:
+            with open(xml_file, 'r', encoding='utf-8', errors='ignore') as f:
+                head = f.read(head_size)
+        except OSError:
+            return None
+
+        match = re.search(r'<Build\b[^>]*?\bdevice_kernel_info="([^"]*)"', head)
+        if match:
+            return match.group(1).strip() or None
+        if len(head) < head_size:
+            # 整个文件已读完，确实没有device_kernel_info
+            return None
+
+        # 头部未找到时回退到流式解析（正常情况下不会走到这里）
+        import xml.etree.ElementTree as ET
+
+        iterator = ET.iterparse(xml_file, events=("end",))
+        try:
+            for _, elem in iterator:
+                if elem.tag == "Build":
+                    value = (elem.get("device_kernel_info") or "").strip()
+                    return value or None
+        except ET.ParseError:
+            return None
+        finally:
+            iterator.close()
+
     def extract_generic_info(self, directory):
         """从目录中提取GenericDeviceInfo.deviceinfo.json中的信息"""
         generic_info = {
@@ -272,6 +328,9 @@ class SMR_InfoExtractor:
         
         # 显示安全补丁日期
         result += f"安全补丁日期: {security_patch}\n"
+
+        # 显示Kernel版本（来自test_result.xml）
+        result += f"Kernel版本: {self.extract_kernel_version(directory)}\n"
         
         # 根据报告类型显示不同信息
         if prefix == "MR":

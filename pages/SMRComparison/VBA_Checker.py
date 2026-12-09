@@ -5,12 +5,13 @@ VBA (Version Baseline Analysis) Checker
 VBA 条件:
 1. GMS包没有更新        → MR和SMR的GMS版本必须严格一致
 2. Mainline没有更新      → MR和SMR的Mainline类型和版本必须严格一致
-3. PrivApp权限没有变更   → 系统级APK(system_priv=true)的权限列表不能变更
-4. 没有系统级APK增删     → 不允许新增或删除系统级APK
-5. 允许非系统级APK增删   → 非系统级APK的新增/删除不阻止VBA
-6. 允许非系统级APK权限变更 → 非系统级APK的权限变更不阻止VBA
-7. Package DeviceInfo完整一致 → 以上条件全部满足，视为Package DeviceInfo一致，可走VBA
-8. Vbmeta分区手动确认    → 需手动确认vbmetaDeviceInfo中仅tr_preload/tr_region/tr_product
+3. Kernel没有更新        → MR和SMR的Kernel版本(test_result.xml的device_kernel_info)必须严格一致
+4. PrivApp权限没有变更   → 系统级APK(system_priv=true)的权限列表不能变更
+5. 没有系统级APK增删     → 不允许新增或删除系统级APK
+6. 允许非系统级APK增删   → 非系统级APK的新增/删除不阻止VBA
+7. 允许非系统级APK权限变更 → 非系统级APK的权限变更不阻止VBA
+8. Package DeviceInfo完整一致 → 以上条件全部满足，视为Package DeviceInfo一致，可走VBA
+9. Vbmeta分区手动确认    → 需手动确认vbmetaDeviceInfo中仅tr_preload/tr_region/tr_product
    分区存在差异，此项为人工确认提示，程序中不做自动对比
 """
 
@@ -23,6 +24,7 @@ class VBABlockReason(Enum):
     """VBA 阻止原因枚举"""
     GMS_VERSION_MISMATCH = "GMS版本不一致"
     MAINLINE_MISMATCH = "Mainline版本不一致"
+    KERNEL_VERSION_MISMATCH = "Kernel版本不一致"
     SYSTEM_APK_PERMISSION_CHANGED = "系统级APK权限变更"
     SYSTEM_APK_ADDED = "系统级APK新增"
     SYSTEM_APK_REMOVED = "系统级APK删除"
@@ -36,6 +38,7 @@ class VBACheckResult:
     all_checks_passed: bool = False                      # 所有检查是否通过
     gms_check_pass: bool = True                          # GMS包版本检查
     mainline_check_pass: bool = True                      # Mainline版本检查
+    kernel_check_pass: bool = True                        # Kernel版本检查
     system_priv_permission_check_pass: bool = True         # 系统级权限变更检查
     system_apk_count_check_pass: bool = True               # 系统级APK增删检查
     block_reasons: List[VBABlockReason] = field(default_factory=list)  # 阻止原因列表
@@ -61,6 +64,8 @@ class VBA_Checker:
             smr_gms_version=SMR的GMS版本字符串,
             mr_mainline_info=MR的mainline信息字典,
             smr_mainline_info=SMR的mainline信息字典,
+            mr_kernel_info=MR的device_kernel_info,
+            smr_kernel_info=SMR的device_kernel_info,
         )
         if result.can_use_vba:
             print("可以走VBA")
@@ -80,6 +85,8 @@ class VBA_Checker:
         smr_gms_version: str,
         mr_mainline_info: Optional[Dict] = None,
         smr_mainline_info: Optional[Dict] = None,
+        mr_kernel_info: Optional[str] = None,
+        smr_kernel_info: Optional[str] = None,
     ) -> VBACheckResult:
         """
         执行完整的VBA可用性检查。
@@ -92,6 +99,8 @@ class VBA_Checker:
             mr_mainline_info: MR的Mainline信息字典，格式:
                 {"type": "GO"|"non-GO", "version": "...", "module_name": "..."}
             smr_mainline_info: SMR的Mainline信息字典
+            mr_kernel_info: MR的Kernel版本 (test_result.xml 中的 device_kernel_info)
+            smr_kernel_info: SMR的Kernel版本 (test_result.xml 中的 device_kernel_info)
 
         Returns:
             VBACheckResult: 包含所有检查结果的完整信息
@@ -118,7 +127,16 @@ class VBA_Checker:
                 "smr_info": smr_mainline_info,
             }
 
-        # ---- 3-6. Package级别检查 ----
+        # ---- 3. Kernel版本检查 ----
+        result.kernel_check_pass = self._check_kernel_version(mr_kernel_info, smr_kernel_info)
+        result.details["kernel"] = {
+            "mr_version": mr_kernel_info or "未找到",
+            "smr_version": smr_kernel_info or "未找到",
+        }
+        if not result.kernel_check_pass:
+            result.block_reasons.append(VBABlockReason.KERNEL_VERSION_MISMATCH)
+
+        # ---- 4-7. Package级别检查 ----
         (
             result.system_priv_permission_check_pass,
             result.system_apk_count_check_pass,
@@ -136,7 +154,7 @@ class VBA_Checker:
 
         result.details["package"] = pkg_details
 
-        # ---- 8. Vbmeta分区手动确认提示（程序中不做自动对比） ----
+        # ---- 9. Vbmeta分区手动确认提示（程序中不做自动对比） ----
         result.vbmeta_warning = (
             "⚠️ 请手动确认: 对比 Full Test 与 VBA 目录中的 vbmetaDeviceInfo.deviceinfo.json 文件，\n"
             "   确认各市场版本之间仅存在如下分区差异: tr_preload / tr_region / tr_product\n"
@@ -147,6 +165,7 @@ class VBA_Checker:
         result.all_checks_passed = (
             result.gms_check_pass
             and result.mainline_check_pass
+            and result.kernel_check_pass
             and result.system_priv_permission_check_pass
             and result.system_apk_count_check_pass
         )
@@ -195,6 +214,22 @@ class VBA_Checker:
         if mr_type != smr_type:
             return False
         return mr_version == smr_version
+
+    def _check_kernel_version(
+        self,
+        mr_kernel_info: Optional[str],
+        smr_kernel_info: Optional[str],
+    ) -> bool:
+        """
+        检查Kernel版本是否一致。
+        - 必须严格相等（test_result.xml中的device_kernel_info完整字符串）
+        - 任一为None或'未找到' → 不通过
+        """
+        if not mr_kernel_info or not smr_kernel_info:
+            return False
+        if mr_kernel_info == "未找到" or smr_kernel_info == "未找到":
+            return False
+        return mr_kernel_info.strip() == smr_kernel_info.strip()
 
     def _check_packages(
         self,
@@ -346,6 +381,7 @@ class VBA_Checker:
             lines.append("所有VBA条件检查通过:")
             lines.append("  ✅ GMS包版本一致")
             lines.append("  ✅ Mainline版本一致")
+            lines.append("  ✅ Kernel版本一致")
             lines.append("  ✅ 系统级APK权限无变更")
             lines.append("  ✅ 系统级APK无增删")
 
@@ -375,6 +411,11 @@ class VBA_Checker:
                 lines.append("  ❌ GMS包版本不一致")
             if not result.mainline_check_pass:
                 lines.append("  ❌ Mainline版本不一致")
+            if not result.kernel_check_pass:
+                kernel = result.details.get("kernel", {})
+                lines.append("  ❌ Kernel版本不一致")
+                lines.append(f"      MR:  {kernel.get('mr_version', '未找到')}")
+                lines.append(f"      SMR: {kernel.get('smr_version', '未找到')}")
             if not result.system_priv_permission_check_pass:
                 pkg = result.details.get("package", {})
                 changed = pkg.get("system_permission_changed", [])
@@ -436,6 +477,10 @@ class VBA_Checker:
         mr_mainline = extractor.extract_mainline_version(mr_dir)
         smr_mainline = extractor.extract_mainline_version(smr_dir)
 
+        # 提取 Kernel 版本（test_result.xml中的device_kernel_info）
+        mr_kernel = extractor.extract_kernel_version(mr_dir)
+        smr_kernel = extractor.extract_kernel_version(smr_dir)
+
         # 读取 Package 数据
         mr_feature_file, mr_package_file = file_utils.find_json_files_in_directory(mr_dir)
         _, smr_package_file = file_utils.find_json_files_in_directory(smr_dir)
@@ -460,4 +505,6 @@ class VBA_Checker:
             smr_gms_version=smr_gms,
             mr_mainline_info=mr_mainline,
             smr_mainline_info=smr_mainline,
+            mr_kernel_info=mr_kernel,
+            smr_kernel_info=smr_kernel,
         )
