@@ -185,6 +185,32 @@ class SMR_Analyzer:
             result_text += f"  ❌ FAIL: {mainline_message}\n"
         result_text += "\n"
 
+        # Release (SDK)对比（来自test_result.xml的Build节点）
+        mr_release_sdk = self.info_extractor.extract_release_sdk(mr_dir)
+        smr_release_sdk = self.info_extractor.extract_release_sdk(smr_dir)
+
+        release_sdk_result = "PASS"
+        if mr_release_sdk == "未找到" or smr_release_sdk == "未找到":
+            release_sdk_result = "FAIL"
+            release_sdk_message = "未找到Release (SDK)信息 (test_result.xml中的build_version_release/build_version_sdk)"
+        elif mr_release_sdk != smr_release_sdk:
+            release_sdk_result = "FAIL"
+            release_sdk_message = "Release (SDK)不一致"
+        else:
+            release_sdk_message = "Release (SDK)严格一致"
+
+        result_text += "Release (SDK)对比:\n"
+        result_text += f"  MR Release (SDK):  {mr_release_sdk}\n"
+        result_text += f"  SMR Release (SDK): {smr_release_sdk}\n"
+        if release_sdk_result == "PASS":
+            result_text += f"  ✅ PASS: {release_sdk_message}\n"
+        else:
+            result_text += f"  ❌ FAIL: {release_sdk_message}\n"
+            if mr_release_sdk != "未找到" and smr_release_sdk != "未找到":
+                result_text += f"     MR:  {mr_release_sdk}\n"
+                result_text += f"     SMR: {smr_release_sdk}\n"
+        result_text += "\n"
+
         # Kernel版本对比（来自test_result.xml的device_kernel_info）
         mr_kernel_info = self.info_extractor.extract_kernel_version(mr_dir)
         smr_kernel_info = self.info_extractor.extract_kernel_version(smr_dir)
@@ -222,6 +248,7 @@ class SMR_Analyzer:
             "Base_OS Fingerprint": fingerprint_result,
             "GMS包版本": gms_result,
             "Mainline版本": mainline_result,
+            "Release (SDK)": release_sdk_result,
             "Kernel版本": kernel_result
         }
         
@@ -317,6 +344,7 @@ class SMR_Analyzer:
                 "Base_OS Fingerprint",
                 "GMS包版本",
                 "Mainline版本",
+                "Release (SDK)",
                 "Kernel版本",
                 "Feature DeviceInfo",
                 "Package DeviceInfo"

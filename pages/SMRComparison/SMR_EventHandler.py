@@ -207,6 +207,13 @@ class SMR_EventHandler:
                 output += f"  SMR: {smr_ml.get('type', 'N/A')} - {smr_ml.get('version', 'N/A')}\n"
                 output += f"  一致: {'✅ 是' if result.mainline_check_pass else '❌ 否'}\n\n"
 
+            release_sdk = result.details.get("release_sdk", {})
+            if release_sdk:
+                output += "Release (SDK):\n"
+                output += f"  MR:  {release_sdk.get('mr_version', 'N/A')}\n"
+                output += f"  SMR: {release_sdk.get('smr_version', 'N/A')}\n"
+                output += f"  一致: {'✅ 是' if result.release_sdk_check_pass else '❌ 否'}\n\n"
+
             kernel = result.details.get("kernel", {})
             if kernel:
                 output += "Kernel版本:\n"

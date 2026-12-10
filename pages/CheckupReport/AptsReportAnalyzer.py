@@ -2,14 +2,18 @@ import os
 import re
 import xml.etree.ElementTree as ET
 
+from .BuildInfoExtractor import build_info_from_attrs
+
 class AptsReportAnalyzer:
     """APTS报告分析器（仅处理旧版XML格式）"""
-    
+
     def __init__(self):
         self.apts_result_path = []
         self.Suite_Plan_comparison = []
         self.Fingerprint_comparison = []
         self.Security_Patch_comparison = []
+        self.Kernel_comparison = []
+        self.Release_SDK_comparison = []
         self.tool_versions = []
         self.ReportDelimiter = "=" * 100
     
@@ -20,6 +24,8 @@ class AptsReportAnalyzer:
         self.Suite_Plan_comparison.clear()
         self.Fingerprint_comparison.clear()
         self.Security_Patch_comparison.clear()
+        self.Kernel_comparison.clear()
+        self.Release_SDK_comparison.clear()
         self.tool_versions.clear()
 
         # 仅查找标准的XML格式APTS报告（路径含test_approval，文件名test_result.xml）
@@ -64,6 +70,10 @@ class AptsReportAnalyzer:
         self.Fingerprint_comparison.append(Fingerprint)
         Security_Patch = build.get('build_version_security_patch', '') if build is not None else ''
         self.Security_Patch_comparison.append(Security_Patch)
+
+        build_info = build_info_from_attrs(dict(build.attrib) if build is not None else {})
+        self.Kernel_comparison.append(build_info["kernel"] or "")
+        self.Release_SDK_comparison.append(build_info["release_sdk"] or "")
         
         apts_version = self.extract_apts_version_from_summary(xml_file)
         
@@ -76,6 +86,10 @@ class AptsReportAnalyzer:
         output_lines.append("模块总数:\t%s" % Modules_Total)
         output_lines.append("Fingerprint:\t%s" % Fingerprint)
         output_lines.append("安全补丁:\t%s" % Security_Patch)
+        if build_info["release_sdk"]:
+            output_lines.append("Release (SDK):\t%s" % build_info["release_sdk"])
+        if build_info["kernel"]:
+            output_lines.append("Kernel版本:\t%s" % build_info["kernel"])
         
         tool_type = "APTS"
         tool_name = suite_plan

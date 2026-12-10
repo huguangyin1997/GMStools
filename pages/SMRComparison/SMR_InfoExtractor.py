@@ -91,25 +91,49 @@ class SMR_InfoExtractor:
 
     def extract_kernel_version(self, directory):
         """从test_result.xml的<Build>节点中提取Kernel版本(device_kernel_info)"""
-        kernel_info = "未找到"
-
-        xml_files = self._get_dir_files(directory)["test_result_xml"][:]
-        # 优先使用层级最浅的test_result.xml（VBA报告根目录/Full Test顶层报告）
-        xml_files.sort(key=lambda x: (x.count(os.sep), x))
-
-        for xml_file in xml_files:
+        for xml_file in self._sorted_test_result_files(directory):
             try:
-                info = self._read_kernel_info_from_test_result(xml_file)
+                attrs = self._read_build_attrs_from_test_result(
+                    xml_file, ("device_kernel_info",)
+                )
+                info = attrs.get("device_kernel_info")
                 if info:
                     return info
             except Exception as e:
                 print(f"读取test_result.xml {xml_file} 时出错: {e}")
 
-        return kernel_info
+        return "未找到"
+
+    def extract_release_sdk(self, directory):
+        """从test_result.xml的<Build>节点中提取Release (SDK)，格式如 '15 (35)' / '16 (36.0)'
+
+        SDK部分优先使用build_version_sdk_full（报告中的显示值），
+        该属性不存在时回退到build_version_sdk。
+        """
+        for xml_file in self._sorted_test_result_files(directory):
+            try:
+                attrs = self._read_build_attrs_from_test_result(
+                    xml_file,
+                    ("build_version_release", "build_version_sdk_full", "build_version_sdk"),
+                )
+                release = attrs.get("build_version_release")
+                sdk = attrs.get("build_version_sdk_full") or attrs.get("build_version_sdk")
+                if release and sdk:
+                    return f"{release} ({sdk})"
+            except Exception as e:
+                print(f"读取test_result.xml {xml_file} 时出错: {e}")
+
+        return "未找到"
+
+    def _sorted_test_result_files(self, directory):
+        """按层级从浅到深返回test_result.xml路径（优先VBA报告根目录/Full Test顶层报告）"""
+        xml_files = self._get_dir_files(directory)["test_result_xml"][:]
+        xml_files.sort(key=lambda x: (x.count(os.sep), x))
+        return xml_files
 
     @staticmethod
-    def _read_kernel_info_from_test_result(xml_file):
-        """解析test_result.xml，返回device_kernel_info属性值；未找到返回None。
+    def _read_build_attrs_from_test_result(xml_file, attr_names):
+        """解析test_result.xml，返回<Build>节点中指定属性的值字典，缺失属性为None。
 
         <Build>节点位于报告头部，先只读取文件头部做匹配，
         避免解析超大的test_result.xml（CTS报告可达数百MB）。
@@ -119,14 +143,23 @@ class SMR_InfoExtractor:
             with open(xml_file, 'r', encoding='utf-8', errors='ignore') as f:
                 head = f.read(head_size)
         except OSError:
-            return None
+            return {}
 
-        match = re.search(r'<Build\b[^>]*?\bdevice_kernel_info="([^"]*)"', head)
-        if match:
-            return match.group(1).strip() or None
+        build_match = re.search(r'<Build\b[^>]*>', head)
+        if build_match:
+            attrs = {
+                name: value
+                for name, _, value in re.findall(
+                    r'([\w:.-]+)=(["\'])(.*?)\2', build_match.group(0), re.DOTALL
+                )
+            }
+            return {
+                name: (attrs.get(name) or "").strip() or None
+                for name in attr_names
+            }
         if len(head) < head_size:
-            # 整个文件已读完，确实没有device_kernel_info
-            return None
+            # 整个文件已读完，确实没有<Build>节点
+            return {}
 
         # 头部未找到时回退到流式解析（正常情况下不会走到这里）
         import xml.etree.ElementTree as ET
@@ -135,12 +168,15 @@ class SMR_InfoExtractor:
         try:
             for _, elem in iterator:
                 if elem.tag == "Build":
-                    value = (elem.get("device_kernel_info") or "").strip()
-                    return value or None
+                    return {
+                        name: (elem.get(name) or "").strip() or None
+                        for name in attr_names
+                    }
         except ET.ParseError:
-            return None
+            return {}
         finally:
             iterator.close()
+        return {}
 
     def extract_generic_info(self, directory):
         """从目录中提取GenericDeviceInfo.deviceinfo.json中的信息"""
@@ -331,6 +367,9 @@ class SMR_InfoExtractor:
 
         # 显示Kernel版本（来自test_result.xml）
         result += f"Kernel版本: {self.extract_kernel_version(directory)}\n"
+
+        # 显示Release (SDK)（来自test_result.xml）
+        result += f"Release (SDK): {self.extract_release_sdk(directory)}\n"
         
         # 根据报告类型显示不同信息
         if prefix == "MR":

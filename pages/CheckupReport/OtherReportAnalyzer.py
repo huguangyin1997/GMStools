@@ -2,23 +2,29 @@ import os
 import re
 import datetime
 
+from .BuildInfoExtractor import extract_build_info
+
 ReportDelimiter = "=" * 100
 
 class OtherReportAnalyzer:
     """其他报告分析器"""
-    
+
     def __init__(self):
         self.result_path = []
         self.Suite_Plan_comparison = []
         self.Fingerprint_comparison = []
         self.Security_Patch_comparison = []
+        self.Kernel_comparison = []
+        self.Release_SDK_comparison = []
         self.tool_versions = []
-    
+
     def analyze_other_reports(self, pathnames, output_lines, output_error):
         self.result_path.clear()
         self.Suite_Plan_comparison.clear()
         self.Fingerprint_comparison.clear()
         self.Security_Patch_comparison.clear()
+        self.Kernel_comparison.clear()
+        self.Release_SDK_comparison.clear()
         self.tool_versions.clear()
 
         for i in pathnames:
@@ -46,6 +52,14 @@ class OtherReportAnalyzer:
                     self.Fingerprint_comparison.append(Fingerprint)
                     Security_Patch = re.findall("Security Patch</td><td>(.*?)</td>", htmlcont)[0]
                     self.Security_Patch_comparison.append(Security_Patch)
+
+                    # Kernel/Release (SDK) 从同目录的test_result.xml提取
+                    xml_path = os.path.join(os.path.dirname(j), "test_result.xml")
+                    build_info = extract_build_info(xml_path) if os.path.exists(xml_path) else {
+                        "kernel": None, "release_sdk": None,
+                    }
+                    self.Kernel_comparison.append(build_info["kernel"] or "")
+                    self.Release_SDK_comparison.append(build_info["release_sdk"] or "")
                     
                     # 输出时直接使用 Suite_Plan，不修改显示文本
                     output_lines.append("测试工具:\t%s" % Suite_Plan)
@@ -56,6 +70,10 @@ class OtherReportAnalyzer:
                     output_lines.append("模块总数:\t%s" % Modules_Total)
                     output_lines.append("Fingerprint:\t%s" % Fingerprint)
                     output_lines.append("安全补丁:\t%s" % Security_Patch)
+                    if build_info["release_sdk"]:
+                        output_lines.append("Release (SDK):\t%s" % build_info["release_sdk"])
+                    if build_info["kernel"]:
+                        output_lines.append("Kernel版本:\t%s" % build_info["kernel"])
                     
                     # 收集工具版本信息，传入真实的 Suite_Plan
                     self.collect_tool_version(Suite_Plan, Suite_Build)

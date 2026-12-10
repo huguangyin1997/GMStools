@@ -2,16 +2,20 @@ import os
 import re
 import datetime
 
+from .BuildInfoExtractor import extract_build_info
+
 # ============================ CV报告分析器 ============================
 
 class CVReportAnalyzer:
     """CV报告分析器"""
-    
+
     def __init__(self):
         self.cv_test_result = []
         self.Suite_Plan_comparison = []
         self.Fingerprint_comparison = []
         self.Security_Patch_comparison = []
+        self.Kernel_comparison = []
+        self.Release_SDK_comparison = []
         # 新增：存储工具版本信息
         self.tool_versions = []  # 格式: (工具类型, 工具名称, 版本号, 构建号)
     
@@ -22,6 +26,8 @@ class CVReportAnalyzer:
         self.Suite_Plan_comparison.clear()
         self.Fingerprint_comparison.clear()
         self.Security_Patch_comparison.clear()
+        self.Kernel_comparison.clear()
+        self.Release_SDK_comparison.clear()
         self.tool_versions.clear()
         # ===================================================
 
@@ -79,6 +85,10 @@ class CVReportAnalyzer:
                     self.Fingerprint_comparison.append(build_fingerprint)
                     build_version_security_patch = re.findall('build_version_security_patch="(.*?)"', htmlcont)[0]
                     self.Security_Patch_comparison.append(build_version_security_patch)
+
+                    build_info = extract_build_info(i)
+                    self.Kernel_comparison.append(build_info["kernel"] or "")
+                    self.Release_SDK_comparison.append(build_info["release_sdk"] or "")
                     
                     # 使用制表符对齐
                     output_lines.append("测试工具:\t\t%s" % Suite_Plan)
@@ -98,6 +108,10 @@ class CVReportAnalyzer:
                     output_lines.append("模块总数:\t%s" % modules_total)
                     output_lines.append("Fingerprint:\t%s" % build_fingerprint)
                     output_lines.append("安全补丁:\t%s" % build_version_security_patch)
+                    if build_info["release_sdk"]:
+                        output_lines.append("Release (SDK):\t%s" % build_info["release_sdk"])
+                    if build_info["kernel"]:
+                        output_lines.append("Kernel版本:\t%s" % build_info["kernel"])
                     
                     # 新增：收集CTS_VERIFIER版本信息
                     tool_type = "CTS_VERIFIER"  # 单独的工具类型

@@ -155,19 +155,27 @@ class ReportAnalyzer(QThread):
             all_suite_plans = []
             all_fingerprints = []
             all_security_patches = []
-            
+            all_kernels = []
+            all_release_sdks = []
+
             if self.check_apts:
                 all_suite_plans.extend(self.apts_analyzer.Suite_Plan_comparison)
                 all_fingerprints.extend(self.apts_analyzer.Fingerprint_comparison)
                 all_security_patches.extend(self.apts_analyzer.Security_Patch_comparison)
-            
+                all_kernels.extend(self.apts_analyzer.Kernel_comparison)
+                all_release_sdks.extend(self.apts_analyzer.Release_SDK_comparison)
+
             all_suite_plans.extend(self.cv_analyzer.Suite_Plan_comparison)
             all_fingerprints.extend(self.cv_analyzer.Fingerprint_comparison)
             all_security_patches.extend(self.cv_analyzer.Security_Patch_comparison)
-            
+            all_kernels.extend(self.cv_analyzer.Kernel_comparison)
+            all_release_sdks.extend(self.cv_analyzer.Release_SDK_comparison)
+
             all_suite_plans.extend(self.other_analyzer.Suite_Plan_comparison)
             all_fingerprints.extend(self.other_analyzer.Fingerprint_comparison)
             all_security_patches.extend(self.other_analyzer.Security_Patch_comparison)
+            all_kernels.extend(self.other_analyzer.Kernel_comparison)
+            all_release_sdks.extend(self.other_analyzer.Release_SDK_comparison)
             
             # 构建有序且去重的错误列表
             ordered_errors = []
@@ -187,6 +195,44 @@ class ReportAnalyzer(QThread):
                         seen_errors.add(error_line)
                         ordered_errors.append(error_line)
             
+            # 检查Kernel版本差异（要求严格一致）
+            kernel_reports = [
+                (all_suite_plans[i] if i < len(all_suite_plans) else "未知工具", kernel)
+                for i, kernel in enumerate(all_kernels) if kernel
+            ]
+            if not kernel_reports:
+                error_line = "⚠️ 未找到Kernel版本信息(test_result.xml中的device_kernel_info)"
+                if error_line not in seen_errors:
+                    seen_errors.add(error_line)
+                    ordered_errors.append(error_line)
+            else:
+                base_kernel = kernel_reports[0][1]
+                for tool_name, kernel in kernel_reports[1:]:
+                    if kernel != base_kernel:
+                        error_line = f"❌ {tool_name}存在有不同的Kernel版本：\n❌ Kernel版本\t{base_kernel}\n❌ Kernel版本\t{kernel}"
+                        if error_line not in seen_errors:
+                            seen_errors.add(error_line)
+                            ordered_errors.append(error_line)
+
+            # 检查Release (SDK)差异（要求严格一致）
+            release_sdk_reports = [
+                (all_suite_plans[i] if i < len(all_suite_plans) else "未知工具", release_sdk)
+                for i, release_sdk in enumerate(all_release_sdks) if release_sdk
+            ]
+            if not release_sdk_reports:
+                error_line = "⚠️ 未找到Release (SDK)信息(test_result.xml中的build_version_release/build_version_sdk)"
+                if error_line not in seen_errors:
+                    seen_errors.add(error_line)
+                    ordered_errors.append(error_line)
+            else:
+                base_release_sdk = release_sdk_reports[0][1]
+                for tool_name, release_sdk in release_sdk_reports[1:]:
+                    if release_sdk != base_release_sdk:
+                        error_line = f"❌ {tool_name}存在有不同的Release (SDK)：\n❌ Release (SDK)\t{base_release_sdk}\n❌ Release (SDK)\t{release_sdk}"
+                        if error_line not in seen_errors:
+                            seen_errors.add(error_line)
+                            ordered_errors.append(error_line)
+
             # 检查安全补丁年龄
             if all_security_patches:
                 try:
