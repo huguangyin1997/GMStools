@@ -23,12 +23,12 @@ class ComparisonEngine:
         except Exception:
             return None
     
-    def format_same_modules_text(self, same_modules):
-        """格式化相同模块文本"""
+    def format_same_modules_text(self, same_modules, item_label="模块"):
+        """格式化相同项文本"""
         if not same_modules:
             return ""
-        
-        same_text = f"相同测试项({len(same_modules)}个):\n"
+
+        same_text = f"相同{item_label}({len(same_modules)}个):\n"
         for i, module in enumerate(same_modules, 1):
             same_text += f"{i}. {module}\n"
         return same_text

@@ -120,8 +120,18 @@ def get_combo_box_style(is_selected=False):
             }
         """
 
-def get_text_edit_style(has_content=False):
+def get_text_edit_style(has_content=False, is_error=False):
     """获取文本编辑框样式"""
+    if is_error:
+        return """
+            QTextEdit {
+                background-color: rgba(255, 255, 255, 0.7);
+                border: 2px solid #e74c3c;
+                border-radius: 4px;
+                padding: 10px;
+                font-size: 14px;
+            }
+        """
     if has_content:
         return """
             QTextEdit {

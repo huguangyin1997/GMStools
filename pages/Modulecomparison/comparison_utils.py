@@ -88,11 +88,13 @@ def compare_files(new_modules: List[str], old_modules: List[str], new_file_path:
 
         # 如果两个文件都是XML，计算独有模块和相同模块
         if new_is_xml and old_is_xml:
-            # 构建相同测试项的格式化字符串
-            same_text = "=== 相同测试项 ===\n"
-            same_text += f"相同测试项({len(same_modules)}个):\n"
-            for i, module in enumerate(sorted(same_modules), 1):
-                same_text += f"{i}. {module}\n"
+            # TestCase#Test 形式为 CTS Verifier 风格（测试项级），否则为模块级
+            is_test_level = (any('#' in m for m in old_norm) or
+                             any('#' in m for m in new_norm))
+
+            # 独有模块的引入命令（与 TXT/HTML 对比保持一致）
+            old_command = ' '.join(f"--include-filter {m}" for m in sorted(old_unique)) or "无"
+            new_command = ' '.join(f"--include-filter {m}" for m in sorted(new_unique)) or "无"
 
             # 构建XML专用结果
             result = {
@@ -100,9 +102,10 @@ def compare_files(new_modules: List[str], old_modules: List[str], new_file_path:
                 'new_raw': sorted(new_unique),
                 'old_clean': [],
                 'new_clean': [],
-                'old_command': same_text,  # 将相同测试项字符串赋值给命令
-                'new_command': same_text,  # 将相同测试项字符串赋值给命令
+                'old_command': old_command,
+                'new_command': new_command,
                 'same_modules': sorted(same_modules),
+                'xml_compare_level': 'test' if is_test_level else 'module',
                 'old_abi_only': old_abi_only,
                 'new_abi_only': new_abi_only,
                 'is_xml_comparison': True
