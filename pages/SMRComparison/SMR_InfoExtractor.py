@@ -18,8 +18,10 @@ class SMR_InfoExtractor:
 
         categorized = {
             "html": [],
+            "json": [],
             "test_result_xml": [],
             "genericdeviceinfo": [],
+            "vintfdeviceinfo": [],
             "propertydeviceinfo": [],
             "mainlinedeviceinfo": [],
             "vbmetadeviceinfo": [],
@@ -28,12 +30,16 @@ class SMR_InfoExtractor:
             for f in files:
                 low = f.lower()
                 fp = os.path.join(root, f)
+                if low.endswith('.json'):
+                    categorized["json"].append(fp)
                 if low.endswith('.html'):
                     categorized["html"].append(fp)
                 elif low == 'test_result.xml':
                     categorized["test_result_xml"].append(fp)
                 elif low == 'genericdeviceinfo.deviceinfo.json':
                     categorized["genericdeviceinfo"].append(fp)
+                elif low == 'vintfdeviceinfo.deviceinfo.json':
+                    categorized["vintfdeviceinfo"].append(fp)
                 elif low == 'propertydeviceinfo.deviceinfo.json':
                     categorized["propertydeviceinfo"].append(fp)
                 elif low == 'mainlinedeviceinfo.deviceinfo.json':
@@ -43,6 +49,33 @@ class SMR_InfoExtractor:
 
         self._walk_cache[directory] = categorized
         return categorized
+
+    def find_deviceinfo_file(self, directory, category):
+        """按类别返回层级最浅的 deviceinfo JSON 路径；未找到返回 None。
+
+        category 取 _get_dir_files 中的键，如 "vintfdeviceinfo"、
+        "propertydeviceinfo"。
+        """
+        files = self._get_dir_files(directory).get(category, [])
+        if not files:
+            return None
+        return sorted(files, key=lambda x: (x.count(os.sep), x))[0]
+
+    def find_deviceinfo_by_keyword(self, directory, keyword):
+        """按文件名关键词查找 JSON（与 CheckSMR14 的匹配方式一致）。
+
+        在目录下递归查找文件名包含 keyword 的 .json 文件，返回层级最浅的一个；
+        未找到返回 None。
+        """
+        keyword = keyword.lower()
+        files = [
+            fp
+            for fp in self._get_dir_files(directory).get("json", [])
+            if keyword in os.path.basename(fp).lower()
+        ]
+        if not files:
+            return None
+        return sorted(files, key=lambda x: (x.count(os.sep), x))[0]
 
     def extract_fingerprint_from_html(self, directory):
         """从HTML报告中提取Fingerprint"""
@@ -367,6 +400,15 @@ class SMR_InfoExtractor:
 
         # 显示Kernel版本（来自test_result.xml）
         result += f"Kernel版本: {self.extract_kernel_version(directory)}\n"
+
+        # 显示内核 os_release（来自VintfDeviceInfo，CheckSMR14 判定依据）
+        vintf_file = self.find_deviceinfo_file(directory, "vintfdeviceinfo")
+        os_release = "未找到"
+        if vintf_file:
+            vintf_data = self.file_utils.read_json_file(vintf_file)
+            if isinstance(vintf_data, dict):
+                os_release = vintf_data.get("os_release", "未找到")
+        result += f"Kernel os_release: {os_release}\n"
 
         # 显示Release (SDK)（来自test_result.xml）
         result += f"Release (SDK): {self.extract_release_sdk(directory)}\n"

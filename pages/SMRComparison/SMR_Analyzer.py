@@ -5,9 +5,16 @@ from .SMR_FileUtils import SMR_FileUtils
 from .BCompare_Feature import FeatureComparator
 from .BCompare_Package import PackageComparator
 from .SMR_InfoExtractor import SMR_InfoExtractor
-from .SMR_Comparator import SMR_Comparator
 from .SMR_ReportGenerator import SMR_ReportGenerator
 from .SMR_PatchChecker import SMR_PatchChecker
+from .SMR_DeviceInfoChecker import (
+    STATUS_FAIL,
+    STATUS_PASS,
+    STATUS_SKIP,
+    check_kernel_files,
+    check_package_files,
+    check_property_files,
+)
 
 
 class SMR_Analyzer:
@@ -21,7 +28,6 @@ class SMR_Analyzer:
         self.feature_comparator = FeatureComparator()
         self.package_comparator = PackageComparator()
         self.info_extractor = SMR_InfoExtractor(self.file_utils)
-        self.comparator = SMR_Comparator(self.file_utils)
         self.report_generator = SMR_ReportGenerator()
         self.patch_checker = SMR_PatchChecker()  # 不再传递参数
     
@@ -61,23 +67,33 @@ class SMR_Analyzer:
                 "SMR报告", smr_dir, "SMR", smr_security_patch, smr_generic_info
             )
             
-            # 执行对比分析，返回三个值：对比文本、所有检查结果、警告字典
-            comparison_text, all_check_results, warnings_dict = self._perform_comparison_analysis(
-                mr_dir, smr_dir, 
+            # 执行对比分析：CheckSMR14 三个子项 + 附加检查
+            (
+                comparison_text,
+                script_results,
+                extra_results,
+                warnings_dict,
+                smr_conclusion,
+            ) = self._perform_comparison_analysis(
+                mr_dir, smr_dir,
                 mr_security_patch, smr_security_patch,
-                mr_fingerprint, smr_generic_info,
                 strict_patch_result
             )
+
+            # 生成最终判定：以 CheckSMR14 总体结论为准，附加检查单独展示
+            final_verdict_text = self._add_final_comprehensive_verdict(
+                strict_patch_result, script_results, extra_results,
+                warnings_dict, smr_conclusion
+            )
             
-            # 生成最终综合判定结果
-            final_verdict_text = self._add_final_comprehensive_verdict(strict_patch_result, all_check_results, warnings_dict)
-            
-            # 创建完整的分析日志（不包含final_verdict_text，只包含分析过程的详细信息）
+            # 创建完整的分析日志：CheckSMR14 主检查在前，其余信息作为辅助
             complete_log = f"分析开始时间: {current_time}\n"
+            complete_log += comparison_text
+            complete_log += "\n" + "=" * 50 + "\n"
+            complete_log += "【辅助信息】\n"
             complete_log += "=" * 50 + "\n"
             complete_log += mr_report_info
             complete_log += smr_report_info
-            complete_log += comparison_text
             complete_log += f"\n分析完成时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
             
             # 将最终判定结果返回到错误信息区域
@@ -91,23 +107,22 @@ class SMR_Analyzer:
             print(f"详细错误信息:\n{error_details}")  # 调试信息
             return None, error_msg
     
-    def _perform_comparison_analysis(self, mr_dir, smr_dir, mr_security_patch, 
-                                    smr_security_patch, mr_fingerprint, smr_generic_info,
+    def _perform_comparison_analysis(self, mr_dir, smr_dir, mr_security_patch,
+                                    smr_security_patch,
                                     strict_patch_result):
-        """执行对比分析，返回分析文本、所有检查结果和警告字典"""
-        result_text = "对比分析结果:\n"
-        result_text += "-" * 30 + "\n"
-        
-        # 初始化警告字典
+        """执行对比分析，返回分析文本、CheckSMR14 子项结果、附加检查结果和警告字典"""
+        result_text = ""
+
+        # 初始化警告字典（辅助检查信息）
         warnings_dict = {}
-        
-        # 安全补丁对比 - 使用严格验证结果
+
+        # ===== 辅助检查：安全补丁（详细输出放到辅助功能部分） =====
         security_patch_result = "PASS" if strict_patch_result['all_checks_passed'] else "FAIL"
-        result_text += "安全补丁日期对比:\n"
-        result_text += f"  MR安全补丁:  {mr_security_patch}\n"
-        result_text += f"  SMR安全补丁: {smr_security_patch}\n"
-        result_text += f"  参考时间: {self.patch_checker.reference_time.strftime('%Y-%m-%d %H:%M:%S')} ({self.patch_checker.time_message})\n"
-        
+        patch_text = "安全补丁日期对比:\n"
+        patch_text += f"  MR安全补丁:  {mr_security_patch}\n"
+        patch_text += f"  SMR安全补丁: {smr_security_patch}\n"
+        patch_text += f"  参考时间: {self.patch_checker.reference_time.strftime('%Y-%m-%d %H:%M:%S')} ({self.patch_checker.time_message})\n"
+
         if strict_patch_result['all_checks_passed']:
             if strict_patch_result.get('has_warning', False):
                 # 收集警告信息
@@ -119,16 +134,16 @@ class SMR_Analyzer:
                 else:
                     warning_msg = "安全补丁存在警告（超过30天但未超过40天）"
                 warnings_dict["安全补丁"] = warning_msg
-                
-                result_text += "  ⚠️ PASS with warning: 安全补丁检查通过但存在警告（请查看详细信息）\n"
+
+                patch_text += "  ⚠️ PASS with warning: 安全补丁检查通过但存在警告（请查看详细信息）\n"
                 if strict_patch_result['smr'].get('warning'):
-                    result_text += f"      SMR警告: {strict_patch_result['smr']['message']}\n"
+                    patch_text += f"      SMR警告: {strict_patch_result['smr']['message']}\n"
                 if strict_patch_result['mr'].get('warning'):
-                    result_text += f"      MR警告: {strict_patch_result['mr']['message']}\n"
+                    patch_text += f"      MR警告: {strict_patch_result['mr']['message']}\n"
             else:
-                result_text += "  ✅ PASS: 所有安全补丁检查通过\n"
+                patch_text += "  ✅ PASS: 所有安全补丁检查通过\n"
         else:
-            result_text += "  ❌ FAIL: 安全补丁检查未通过\n"
+            patch_text += "  ❌ FAIL: 安全补丁检查未通过\n"
             # 显示失败原因
             fail_reasons = []
             if not strict_patch_result['mr']['is_valid']:
@@ -138,54 +153,66 @@ class SMR_Analyzer:
             if not strict_patch_result['comparison']['is_valid']:
                 fail_reasons.append(f"对比: {strict_patch_result['comparison']['message']}")
             if fail_reasons:
-                result_text += "    失败原因:\n"
+                patch_text += "    失败原因:\n"
                 for reason in fail_reasons:
-                    result_text += f"      - {reason}\n"
-        
-        result_text += "\n"
-        
-        # GMS包版本对比
-        mr_gms_version = self.info_extractor.extract_gms_version(mr_dir)
-        smr_gms_version = self.info_extractor.extract_gms_version(smr_dir)
-        gms_result = "PASS" if mr_gms_version == smr_gms_version else "FAIL"
-        
-        result_text += "GMS包版本对比:\n"
-        result_text += f"  MR GMS包版本:   {mr_gms_version}\n"
-        result_text += f"  SMR GMS包版本:  {smr_gms_version}\n"
-        if gms_result == "PASS":
-            result_text += "  ✅ PASS: GMS包版本严格相等\n"
-        else:
-            result_text += "  ❌ FAIL: GMS包版本不相等\n"
-            result_text += "     注意: GMS包版本不一致，不能走SMR流程\n"
-        result_text += "\n"
-        
-        # Mainline版本对比
-        mr_mainline_info = self.info_extractor.extract_mainline_version(mr_dir)
-        smr_mainline_info = self.info_extractor.extract_mainline_version(smr_dir)
-        
-        mainline_result = "PASS"
-        if mr_mainline_info["type"] != smr_mainline_info["type"]:
-            mainline_result = "FAIL"
-            mainline_message = f"类型不一致: MR是{mr_mainline_info['type']}，SMR是{smr_mainline_info['type']}"
-        elif mr_mainline_info["version"] != smr_mainline_info["version"]:
-            mainline_result = "FAIL"
-            mainline_message = f"版本不一致: MR={mr_mainline_info['version']}，SMR={smr_mainline_info['version']}"
-        elif mr_mainline_info["version"] == "未找到" or smr_mainline_info["version"] == "未找到":
-            mainline_result = "FAIL"
-            mainline_message = "未找到Mainline版本信息"
-        else:
-            mainline_message = "类型和版本都严格一致"
-        
-        result_text += "Mainline版本对比:\n"
-        result_text += f"  MR Mainline:  {mr_mainline_info['type']} - {mr_mainline_info['module_name']} - {mr_mainline_info['version']}\n"
-        result_text += f"  SMR Mainline: {smr_mainline_info['type']} - {smr_mainline_info['module_name']} - {smr_mainline_info['version']}\n"
-        if mainline_result == "PASS":
-            result_text += f"  ✅ PASS: {mainline_message}\n"
-        else:
-            result_text += f"  ❌ FAIL: {mainline_message}\n"
-        result_text += "\n"
+                    patch_text += f"      - {reason}\n"
 
-        # Release (SDK)对比（来自test_result.xml的Build节点）
+        patch_text += "\n"
+
+        # ===== CheckSMR14 三个子项（输出格式与 CheckSMR14.py 保持一致） =====
+        checks = [
+            (
+                "vintf",
+                "【SMR 子项 1/3 · 内核检查 (VintfDeviceInfo → os_release)】",
+                check_kernel_files,
+            ),
+            (
+                "property",
+                "【SMR 子项 2/3 · 构建属性检查 (PropertyDeviceInfo → ro_property)】",
+                check_property_files,
+            ),
+            (
+                "package",
+                "【SMR 子项 3/3 · 应用与权限检查 (PackageDeviceInfo → package)】",
+                check_package_files,
+            ),
+        ]
+
+        script_summaries = []
+        smr_detail = ""
+        package_tail_text = ""
+
+        for keyword, title, check_fn in checks:
+            file_a = self.info_extractor.find_deviceinfo_by_keyword(mr_dir, keyword)
+            file_b = self.info_extractor.find_deviceinfo_by_keyword(smr_dir, keyword)
+            check_result = check_fn(file_a, file_b)
+
+            result_text += "=" * 60 + "\n"
+            result_text += title + "\n"
+            result_text += "=" * 60 + "\n"
+
+            if file_a is None and file_b is None:
+                result_text += "[跳过] 两个目录都没找到这类文件。\n"
+                status, summary = STATUS_SKIP, "未找到这类文件"
+            elif file_a is None or file_b is None:
+                missing_dir = mr_dir if file_a is None else smr_dir
+                result_text += f"[跳过] {missing_dir} 里缺少这类文件。\n"
+                status, summary = STATUS_SKIP, "缺少配对文件"
+            else:
+                result_text += f"比对: {file_a}\n      {file_b}\n"
+                result_text += check_result.format_text() + "\n"
+                status, summary = check_result.status, check_result.summary
+                if keyword == "property" and status == STATUS_PASS:
+                    smr_detail = summary
+                if keyword == "package":
+                    package_tail_text = self._build_package_tail_text(
+                        file_a, file_b, check_result
+                    )
+
+            script_summaries.append((title, status, summary))
+            result_text += "\n"
+
+        # ===== 辅助检查：Release (SDK) =====
         mr_release_sdk = self.info_extractor.extract_release_sdk(mr_dir)
         smr_release_sdk = self.info_extractor.extract_release_sdk(smr_dir)
 
@@ -199,135 +226,117 @@ class SMR_Analyzer:
         else:
             release_sdk_message = "Release (SDK)严格一致"
 
-        result_text += "Release (SDK)对比:\n"
-        result_text += f"  MR Release (SDK):  {mr_release_sdk}\n"
-        result_text += f"  SMR Release (SDK): {smr_release_sdk}\n"
+        release_sdk_text = "Release (SDK)对比:\n"
+        release_sdk_text += f"  MR Release (SDK):  {mr_release_sdk}\n"
+        release_sdk_text += f"  SMR Release (SDK): {smr_release_sdk}\n"
         if release_sdk_result == "PASS":
-            result_text += f"  ✅ PASS: {release_sdk_message}\n"
+            release_sdk_text += f"  ✅ PASS: {release_sdk_message}\n"
         else:
-            result_text += f"  ❌ FAIL: {release_sdk_message}\n"
+            release_sdk_text += f"  ❌ FAIL: {release_sdk_message}\n"
             if mr_release_sdk != "未找到" and smr_release_sdk != "未找到":
-                result_text += f"     MR:  {mr_release_sdk}\n"
-                result_text += f"     SMR: {smr_release_sdk}\n"
-        result_text += "\n"
+                release_sdk_text += f"     MR:  {mr_release_sdk}\n"
+                release_sdk_text += f"     SMR: {smr_release_sdk}\n"
+        release_sdk_text += "\n"
 
-        # Kernel版本对比（来自test_result.xml的device_kernel_info）
-        mr_kernel_info = self.info_extractor.extract_kernel_version(mr_dir)
-        smr_kernel_info = self.info_extractor.extract_kernel_version(smr_dir)
+        # ===== 辅助检查：Feature DeviceInfo =====
+        mr_feature_file, _ = self.file_utils.find_json_files_in_directory(mr_dir)
+        smr_feature_file, _ = self.file_utils.find_json_files_in_directory(smr_dir)
 
-        kernel_result = "PASS"
-        if mr_kernel_info == "未找到" or smr_kernel_info == "未找到":
-            kernel_result = "FAIL"
-            kernel_message = "未找到Kernel版本信息 (test_result.xml中的device_kernel_info)"
-        elif mr_kernel_info != smr_kernel_info:
-            kernel_result = "FAIL"
-            kernel_message = "Kernel版本不一致"
-        else:
-            kernel_message = "Kernel版本严格一致"
-
-        result_text += "Kernel版本对比:\n"
-        result_text += f"  MR Kernel:  {mr_kernel_info}\n"
-        result_text += f"  SMR Kernel: {smr_kernel_info}\n"
-        if kernel_result == "PASS":
-            result_text += f"  ✅ PASS: {kernel_message}\n"
-        else:
-            result_text += f"  ❌ FAIL: {kernel_message}\n"
-            if mr_kernel_info != "未找到" and smr_kernel_info != "未找到":
-                result_text += f"     MR:  {mr_kernel_info}\n"
-                result_text += f"     SMR: {smr_kernel_info}\n"
-        result_text += "\n"
-
-        # 对比Fingerprint信息
-        fingerprint_result_text, fingerprint_result = self.comparator.compare_fingerprint_info(
-            mr_fingerprint, smr_generic_info
-        )
-        result_text += fingerprint_result_text + "\n"
-        
-        # 收集所有检查结果 - 注意：不包含"安全补丁"，因为我们会单独处理
-        all_check_results = {
-            "Base_OS Fingerprint": fingerprint_result,
-            "GMS包版本": gms_result,
-            "Mainline版本": mainline_result,
-            "Release (SDK)": release_sdk_result,
-            "Kernel版本": kernel_result
-        }
-        
-        # 初始化feature和package结果状态
-        feature_result_status = "PASS"
-        package_result_status = "PASS"
-        
-        # 检查文件是否存在
-        file_check = self.comparator.check_file_existence(mr_dir, smr_dir)
-        
-        if file_check["missing_files"]:
-            result_text += "警告: 以下文件未找到:\n"
-            for missing_file in file_check["missing_files"]:
-                result_text += f"  - {missing_file}\n"
-            result_text += "\n"
-            
-            feature_result_status = "FAIL"
-            package_result_status = "FAIL"
-            feature_result_text = ""
-            package_summary_text = ""
-        else:
-            result_text += "✓ 所有目标文件都已找到\n\n"
-            
-            # 对比Feature文件
+        feature_text = "Feature DeviceInfo 对比:\n"
+        if mr_feature_file and smr_feature_file:
             feature_result_status, feature_result_text = self._compare_feature_files(
-                file_check["mr_feature_file"], file_check["smr_feature_file"]
+                mr_feature_file, smr_feature_file
             )
-            result_text += feature_result_text + "\n" + "=" * 50 + "\n\n"
-            
-            # 对比Package文件
-            package_result_status, package_summary_text = self._compare_package_files(
-                file_check["mr_package_file"], file_check["smr_package_file"]
-            )
-            result_text += package_summary_text + "\n" + "=" * 50 + "\n\n"
-        
-        # 添加Feature和Package结果到检查结果中
-        all_check_results["Feature DeviceInfo"] = feature_result_status
-        all_check_results["Package DeviceInfo"] = package_result_status
-        
-        return result_text, all_check_results, warnings_dict
+            feature_text += feature_result_text + "\n" + "=" * 50 + "\n\n"
+        else:
+            feature_result_status = STATUS_FAIL
+            feature_text += "  警告: 未找到 FeatureDeviceInfo.deviceinfo.json\n\n"
+
+        # ===== CheckSMR14 总体结论 =====
+        script_results = {
+            "内核检查 (os_release)": script_summaries[0][1],
+            "构建属性 (ro_property)": script_summaries[1][1],
+            "应用与权限 (package)": script_summaries[2][1],
+        }
+
+        failed = [
+            (name, summary)
+            for name, status, summary in script_summaries
+            if status == STATUS_FAIL
+        ]
+        skipped = [
+            (name, summary)
+            for name, status, summary in script_summaries
+            if status == STATUS_SKIP
+        ]
+
+        conclusion_lines = []
+        if failed:
+            conclusion_lines.append("不符合 SMR，未通过子项：")
+            for name, summary in failed:
+                conclusion_lines.append(f" - {name}: {summary}")
+        elif skipped:
+            conclusion_lines.append("无法完整判断 SMR，缺少以下子项的文件：")
+            for name, summary in skipped:
+                conclusion_lines.append(f" - {name}: {summary}")
+        else:
+            conclusion_lines.append("符合 SMR。")
+            if smr_detail:
+                conclusion_lines.append(smr_detail)
+        smr_conclusion = "\n".join(conclusion_lines)
+
+        result_text += "=" * 60 + "\n"
+        result_text += "【SMR 总体结论】\n"
+        result_text += "=" * 60 + "\n"
+        result_text += smr_conclusion + "\n"
+
+        # ===== 辅助功能（不参与 SMR 判定） =====
+        result_text += "\n" + "=" * 60 + "\n"
+        result_text += "【辅助功能（不参与 SMR 判定）】\n"
+        result_text += "=" * 60 + "\n\n"
+        result_text += patch_text
+        result_text += release_sdk_text
+        result_text += feature_text
+        if package_tail_text:
+            result_text += package_tail_text
+
+        extra_results = {
+            "安全补丁": security_patch_result,
+            "Release (SDK)": release_sdk_result,
+            "Feature DeviceInfo": feature_result_status,
+        }
+
+        return result_text, script_results, extra_results, warnings_dict, smr_conclusion
     
-    def _add_final_comprehensive_verdict(self, strict_patch_result, all_check_results=None, warnings_dict=None):
-        """添加最终综合判定结果（按照要求的格式）"""
+    def _add_final_comprehensive_verdict(self, strict_patch_result, script_results=None,
+                                         extra_results=None, warnings_dict=None,
+                                         smr_conclusion=""):
+        """生成最终判定：以 CheckSMR14 总体结论为准，附加检查单独展示"""
+        if script_results is None:
+            script_results = {}
+        if extra_results is None:
+            extra_results = {}
         if warnings_dict is None:
             warnings_dict = {}
-            
+
+        icons = {STATUS_PASS: "✅", STATUS_FAIL: "❌", STATUS_SKIP: "⚠️"}
+
         result = "=" * 50 + "\n"
-        result += "最终综合判定结果: "
-        
-        # 判断是否能走SMR
-        can_pass_smr = True
-        
-        # 1. 检查安全补丁
-        if not strict_patch_result['all_checks_passed']:
-            can_pass_smr = False
-        
-        # 2. 检查其他检查项
-        if all_check_results:
-            for check_result in all_check_results.values():
-                if check_result == "FAIL":
-                    can_pass_smr = False
-                    break
-        
-        # 输出判定结果
-        if can_pass_smr:
-            if warnings_dict:
-                result += "⚠️ 能走smr（存在警告项）\n"
-            else:
-                result += "✅ 能走smr\n"
-        else:
-            result += "❌ 不能走smr\n"
-        
+        result += "【SMR 总体结论】\n"
         result += "=" * 50 + "\n"
-        
-        # 显示所有检查项结果
-        result += "所有检查项结果:\n"
+        result += (smr_conclusion or "（未生成结论）") + "\n\n"
+
         result += "=" * 50 + "\n"
-        
-        # 安全补丁检查结果（带警告处理）
+        result += "CheckSMR 子项结果:\n"
+        result += "=" * 50 + "\n"
+        for name, status in script_results.items():
+            result += f"{icons.get(status, '❓')} {name}: {status}\n"
+
+        result += "\n" + "=" * 50 + "\n"
+        result += "辅助功能结果（不参与 SMR 判定）:\n"
+        result += "=" * 50 + "\n"
+
+        # 安全补丁（带警告处理）
         if strict_patch_result['all_checks_passed']:
             if strict_patch_result.get('has_warning', False):
                 warning_msg = warnings_dict.get("安全补丁", "存在警告")
@@ -336,48 +345,17 @@ class SMR_Analyzer:
                 result += "✅ 安全补丁: PASS\n"
         else:
             result += "❌ 安全补丁: FAIL\n"
-        
-        # 其他检查项结果
-        if all_check_results:
-            # 按特定顺序显示检查项
-            display_order = [
-                "Base_OS Fingerprint",
-                "GMS包版本",
-                "Mainline版本",
-                "Release (SDK)",
-                "Kernel版本",
-                "Feature DeviceInfo",
-                "Package DeviceInfo"
-            ]
-            
-            # 先按指定顺序显示
-            processed_checks = set()
-            for check_name in display_order:
-                if check_name in all_check_results:
-                    check_result = all_check_results[check_name]
-                    # 检查是否有警告（目前只有安全补丁有，其他项可扩展）
-                    warning_msg = warnings_dict.get(check_name, "")
-                    if warning_msg:
-                        result += f"⚠️ {check_name}: {check_result} ({warning_msg})\n"
-                    else:
-                        if check_result == "PASS":
-                            result += f"✅ {check_name}: PASS\n"
-                        elif check_result == "FAIL":
-                            result += f"❌ {check_name}: FAIL\n"
-                    processed_checks.add(check_name)
-            
-            # 显示其他未在指定顺序中的检查项
-            for check_name, check_result in all_check_results.items():
-                if check_name not in processed_checks:
-                    warning_msg = warnings_dict.get(check_name, "")
-                    if warning_msg:
-                        result += f"⚠️ {check_name}: {check_result} ({warning_msg})\n"
-                    else:
-                        if check_result == "PASS":
-                            result += f"✅ {check_name}: PASS\n"
-                        elif check_result == "FAIL":
-                            result += f"❌ {check_name}: FAIL\n"
-        
+            # 显示失败原因（如 SMR 安全patch 已过期）
+            for key, label in (("mr", "MR"), ("smr", "SMR"), ("comparison", "对比")):
+                item = strict_patch_result.get(key) or {}
+                if not item.get("is_valid", True):
+                    result += f"    - {label}: {item.get('message', '')}\n"
+
+        for name, status in extra_results.items():
+            if name == "安全补丁":
+                continue
+            result += f"{icons.get(status, '❓')} {name}: {status}\n"
+
         result += "=" * 50
         return result
     
@@ -405,30 +383,28 @@ class SMR_Analyzer:
         
         return feature_result_status, feature_result_text
     
-    def _compare_package_files(self, mr_package_file, smr_package_file):
-        """对比Package文件"""
+    def _build_package_tail_text(self, mr_package_file, smr_package_file, app_check):
+        """应用与权限的详细差异包列表（GUI 附加信息，CheckSMR 输出格式不变）"""
         try:
-            # 使用新的compare_files方法
-            package_result_obj = self.package_comparator.compare_files(mr_package_file, smr_package_file)
-            
-            # 生成详细的差异包列表
-            package_summary_text, package_overall_result = self._generate_detailed_package_summary(package_result_obj)
-            
+            # 使用新的compare_files方法生成详细差异列表
+            package_result_obj = self.package_comparator.compare_files(
+                mr_package_file, smr_package_file
+            )
+            detailed_text, _ = self._generate_detailed_package_summary(
+                package_result_obj, app_check
+            )
+
             # 生成HTML报告
             output_dir = os.path.join(os.getcwd(), "comparison_reports")
             os.makedirs(output_dir, exist_ok=True)
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             output_path = os.path.join(output_dir, f"Package_Comparison_{timestamp}.html")
-            
-            # 生成HTML报告
+
             html_report_info = self.package_comparator.generate_html_report(package_result_obj, output_path)
-            package_summary_text += f"\n{html_report_info}\n"
-            
-            return package_overall_result, package_summary_text
-            
+            return detailed_text + f"\n{html_report_info}\n"
+
         except Exception as e:
-            error_text = f"Package文件对比失败: {str(e)}\n"
-            return "FAIL", error_text
+            return f"Package文件对比失败: {str(e)}\n"
     
 
     def _format_permission_change_details(self, change, result):
@@ -467,8 +443,8 @@ class SMR_Analyzer:
                         result += f"      ... 还有 {len(by_perm) - 10} 个权限有字段变更\n"
         return result
 
-    def _generate_detailed_package_summary(self, package_result_obj):
-        """生成详细的差异包列表"""
+    def _generate_detailed_package_summary(self, package_result_obj, app_check=None):
+        """生成详细的差异包列表（判定口径按 CheckSMR14 的应用与权限检查）"""
         summary = package_result_obj.summary
         
         result = "=" * 70 + "\n"
@@ -513,45 +489,38 @@ class SMR_Analyzer:
             "是否为默认无障碍服务": "无障碍服务更新"
         }
         
-        # 判断整体结果
+        # 分类新增/删除的包
         added_pkgs = [p for p in modified_packages if p.change_type.name == "ADDED"]
         removed_pkgs = [p for p in modified_packages if p.change_type.name == "REMOVED"]
-        
-        # 检查是否有系统级应用权限变更
-        has_system_permission_change = False
-        system_permission_changes_count = 0
-        
-        for change in modified_packages:
-            if change.change_type.name == "MODIFIED":
-                old_pkg = change.old_package
-                # 检查是否有请求权限或定义权限变更
-                has_permission_change = False
-                for diff in change.differences:
-                    if isinstance(diff[1], dict):
-                        has_permission_change = True
-                        break
 
-                is_system = old_pkg.get("system_priv", False) if old_pkg else False
-                if has_permission_change and is_system:
-                    has_system_permission_change = True
-                    system_permission_changes_count += 1
-        
-        # 判断整体结果
-        overall_result = "PASS"
-        if len(added_pkgs) > 0 or len(removed_pkgs) > 0 or has_system_permission_change:
-            overall_result = "FAIL"
-        
+        # 整体结果按 CheckSMR14 的应用与权限口径判定
+        if app_check is not None:
+            overall_result = app_check.status
+        else:
+            overall_result = STATUS_PASS
+
+        result += "【判定口径】按 CheckSMR 应用与权限检查：\n"
+        result += "  任何应用增删 → 不通过；Priv 应用权限/system_priv 实质变化 → 不通过；\n"
+        result += "  普通应用修改、仅版本号或仅权限 flags 差异 → 仅提示，不影响判定。\n\n"
         result += f"【整体判定结果】: {overall_result}\n"
-        if overall_result == "FAIL":
-            result += f"  原因: "
+        if app_check is not None:
+            result += (
+                f"  应用增删: {len(app_check.added) + len(app_check.removed)} 个；"
+                f"Priv 应用修改: {len(app_check.priv_modified)} 个；"
+                f"Priv 仅版本/flags 差异(跳过): {len(app_check.priv_skip)} 个；"
+                f"普通应用差异(仅提示): "
+                f"{len(app_check.nonpriv_modified) + len(app_check.nonpriv_skip)} 个\n"
+            )
+        if overall_result == STATUS_FAIL:
             reasons = []
-            if len(added_pkgs) > 0:
-                reasons.append(f"新增{len(added_pkgs)}个apk")
-            if len(removed_pkgs) > 0:
-                reasons.append(f"删除{len(removed_pkgs)}个apk")
-            if has_system_permission_change:
-                reasons.append(f"有{system_permission_changes_count}个系统级应用权限变更")
-            result += "，".join(reasons) + "\n"
+            if app_check is not None:
+                if app_check.added:
+                    reasons.append(f"新增{len(app_check.added)}个apk")
+                if app_check.removed:
+                    reasons.append(f"删除{len(app_check.removed)}个apk")
+                if app_check.priv_modified:
+                    reasons.append(f"Priv应用被修改{len(app_check.priv_modified)}个")
+            result += f"  原因: {'，'.join(reasons)}\n"
         result += "\n"
         
         if not modified_packages:
@@ -594,7 +563,7 @@ class SMR_Analyzer:
         
         # 输出非系统级应用权限变更
         if non_system_permission_changes:
-            result += "非系统级应用权限变更\n"
+            result += "普通应用权限变更（仅提示，不影响判定）\n"
             for i, change in enumerate(non_system_permission_changes, 1):
                 old_pkg = change.old_package
                 new_pkg = change.new_package
@@ -633,7 +602,7 @@ class SMR_Analyzer:
         
         # 输出系统级应用权限变更
         if system_permission_changes:
-            result += "系统级应用权限变更\n"
+            result += "Priv 应用权限差异（flags 差异不影响判定）\n"
             for i, change in enumerate(system_permission_changes, 1):
                 old_pkg = change.old_package
                 new_pkg = change.new_package
@@ -749,7 +718,7 @@ class SMR_Analyzer:
         
         # 输出版本名称更新
         if version_only_changes:
-            result += "apk版本名称更新\n"
+            result += "apk版本名称更新（仅提示）\n"
             for i, data in enumerate(version_only_changes, 1):
                 old_version = data["old_version"]
                 new_version = data["new_version"]
@@ -879,8 +848,8 @@ class SMR_Analyzer:
         
         # 详细分类统计
         result += "\n【详细分类统计】\n"
-        result += f"  非系统级应用权限变更: {len(non_system_permission_changes)} 个\n"
-        result += f"  系统级应用权限变更: {len(system_permission_changes)} 个\n"
+        result += f"  普通应用权限差异(仅提示): {len(non_system_permission_changes)} 个\n"
+        result += f"  Priv 应用权限差异(含 flags): {len(system_permission_changes)} 个\n"
         result += f"  新增apk: {len(added_pkgs)} 个（系统级: {len(added_system_pkgs)}, 非系统级: {len(added_non_system_pkgs)}）\n"
         result += f"  删除apk: {len(removed_pkgs)} 个（系统级: {len(removed_system_pkgs)}, 非系统级: {len(removed_non_system_pkgs)}）\n"
         result += f"  apk版本号更新: {len(version_only_changes)} 个\n"
@@ -898,9 +867,9 @@ class SMR_Analyzer:
         if other_fields_count > 0:
             result += f"  其他字段更新: {other_fields_count} 个\n"
         
-        if overall_result == "PASS":
-            result += "✅ 所有差异均为允许的类型\n"
+        if overall_result == STATUS_PASS:
+            result += "✅ 应用无增删且 Priv 应用无实质修改，符合 SMR\n"
         else:
-            result += "❌ 发现不允许的差异类型（新增/删除apk或系统级应用权限变更）\n"
-        
+            result += "❌ 发现不允许的差异类型（应用增删或 Priv 应用被修改）\n"
+
         return result, overall_result

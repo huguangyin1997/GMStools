@@ -21,6 +21,10 @@ from .SMR_TimeUtils import SMR_TimeUtils
 from .SMR_PatchChecker import SMR_PatchChecker
 from .SMR_InfoExtractor import SMR_InfoExtractor
 from .SMR_Comparator import SMR_Comparator
+from .SMR_DeviceInfoChecker import (
+    STATUS_PASS, STATUS_FAIL, STATUS_SKIP,
+    check_kernel_files, check_property_files, check_package_files,
+)
 from .VBA_Checker import VBA_Checker, VBACheckResult, VBABlockReason
 
-__all__ = ['SMRComparison', 'FeatureComparator', 'PackageComparator', 'Select_directory', 'SMR_UI', 'SMR_FileUtils', 'SMR_Analyzer', 'SMR_EventHandler', 'data_modelsChangeType', 'FeatureItem', 'FeatureChange', 'ComparisonResult','SmartFeatureComparator','StrictFeatureComparator','HTMLReportGenerator','usage_example', 'PackageChangeType', 'PackageChange', 'PackageComparisonResult', 'PackageComparator', 'HTMLReporter', 'FileUtils','SMR_PatchChecker','SMR_ReportGenerator','SMR_TimeUtils','SMR_InfoExtractor','SMR_Comparator', 'VBA_Checker', 'VBACheckResult', 'VBABlockReason']
+__all__ = ['SMRComparison', 'FeatureComparator', 'PackageComparator', 'Select_directory', 'SMR_UI', 'SMR_FileUtils', 'SMR_Analyzer', 'SMR_EventHandler', 'data_modelsChangeType', 'FeatureItem', 'FeatureChange', 'ComparisonResult','SmartFeatureComparator','StrictFeatureComparator','HTMLReportGenerator','usage_example', 'PackageChangeType', 'PackageChange', 'PackageComparisonResult', 'PackageComparator', 'HTMLReporter', 'FileUtils','SMR_PatchChecker','SMR_ReportGenerator','SMR_TimeUtils','SMR_InfoExtractor','SMR_Comparator', 'VBA_Checker', 'VBACheckResult', 'VBABlockReason', 'STATUS_PASS', 'STATUS_FAIL', 'STATUS_SKIP', 'check_kernel_files', 'check_property_files', 'check_package_files']

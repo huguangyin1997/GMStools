@@ -119,10 +119,17 @@ class SMR_UI:
             }}
         """
 
-        # SMR报告分析按钮
+        # SMR报告分析按钮（以 CheckSMR 为主判定）
         self.smr_analyze_btn = QPushButton("SMR报告分析")
         self.smr_analyze_btn.setFixedHeight(36)
         self.smr_analyze_btn.setStyleSheet(_btn_style.format(color="#4A90D9", hover="#3A7BC0"))
+        self.smr_analyze_btn.setToolTip(
+            "以 CheckSMR 三项检查为主判定：\n"
+            "1. 内核 os_release\n"
+            "2. 构建属性升级链\n"
+            "3. 应用与权限\n\n"
+            "安全补丁、Release (SDK)、Feature 为辅助信息，不参与 SMR 判定。"
+        )
 
         # VBA报告分析按钮
         self.vba_analyze_btn = QPushButton("VBA报告分析")

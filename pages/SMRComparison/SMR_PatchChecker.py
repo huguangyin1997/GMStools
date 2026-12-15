@@ -18,7 +18,7 @@ class SMR_PatchChecker:
 
         SMR规则：
         - 超过参考日期 30 天 -> 警告（可能没有测试工具）
-        - 低于参考日期 40 天 -> 警告（安全patch有过期的风险）
+        - 低于参考日期 40 天 -> 错误（安全patch已过期，需要更新）
         - 在 [参考日期-40天, 参考日期+30天] 范围内 -> 有效无警告
 
         MR规则（保持原有逻辑）：
@@ -65,7 +65,7 @@ class SMR_PatchChecker:
             if patch_type == "SMR":
                 # ===== SMR 专用规则 =====
                 # 有效范围：参考日期 - 40天 ≤ SMR ≤ 参考日期 + 30天
-                # 超出范围仅警告，不报错
+                # 低于参考日期40天视为安全patch已过期（需要提醒）；超过30天仅警告
 
                 thirty_days_later = self.reference_time + timedelta(days=30)
                 forty_days_ago = self.reference_time - timedelta(days=40)
@@ -81,13 +81,13 @@ class SMR_PatchChecker:
                         "date_obj": patch_date
                     }
                 elif patch_date < forty_days_ago:
-                    # 过去超过40天 -> 警告（有过期风险）
+                    # 过去超过40天 -> 安全patch已过期（需要更新）
                     return {
-                        "is_valid": True,
+                        "is_valid": False,
                         "warning": True,
-                        "message": f"SMR安全补丁日期({patch_date_str})低于参考时间40天（安全patch有过期的风险）",
+                        "message": f"SMR安全补丁日期({patch_date_str})低于参考时间40天（安全patch已过期，需要更新）",
                         "days_diff": days_diff,
-                        "status": "too_old_warning",
+                        "status": "expired",
                         "date_obj": patch_date
                     }
                 else:
@@ -269,7 +269,7 @@ class SMR_PatchChecker:
         report += "\n验证规则说明:\n"
         report += "1. 仅对SMR安全补丁做有效期校验（MR作为旧基线不做校验）\n"
         report += "2. SMR安全补丁超过参考时间30天时，发出警告（可能没有测试工具）\n"
-        report += "3. SMR安全补丁低于参考时间40天时，发出警告（安全patch有过期的风险）\n"
+        report += "3. SMR安全补丁低于参考时间40天时，视为安全patch已过期（需要更新）\n"
         report += "4. SMR安全补丁在[参考日期-40天, 参考日期+30天]范围内为有效\n"
         report += "5. SMR安全补丁必须大于MR安全补丁，且至少相差30天\n"
         report += "6. 使用本地系统时间作为参考时间\n"
