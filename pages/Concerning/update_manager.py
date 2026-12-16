@@ -458,6 +458,7 @@ if exist "%LOCALAPPDATA%\\Temp\\_MEI*" (
 set _MEIPASS=
 set PYTHONHOME=
 set PYTHONPATH=
+set PYTHONIOENCODING=utf-8
 set TMP=%USERPROFILE%\\AppData\\Local\\Temp
 set TEMP=%USERPROFILE%\\AppData\\Local\\Temp
 

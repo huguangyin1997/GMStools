@@ -2,6 +2,23 @@ import sys
 import os
 import ctypes
 import traceback
+
+
+def _configure_stdio():
+    """Windows 下 stdout/stderr 可能使用 cp1252 等本地编码（尤其在输出被重定向时），
+    打印中文会抛 UnicodeEncodeError。统一改为 UTF-8，无法编码的字符用占位符替代。
+    窗口模式下 stdout 可能为 None 或无 reconfigure 方法，跳过即可。"""
+    for name in ('stdout', 'stderr'):
+        stream = getattr(sys, name, None)
+        if stream is not None and hasattr(stream, 'reconfigure'):
+            try:
+                stream.reconfigure(encoding='utf-8', errors='replace')
+            except Exception:
+                pass
+
+
+_configure_stdio()
+
 from PyQt6.QtWidgets import QApplication, QMessageBox
 from PyQt6.QtGui import QFont, QIcon, QPixmap
 from PyQt6.QtCore import QSharedMemory, QSettings, QObject, QEvent, Qt, QTimer
