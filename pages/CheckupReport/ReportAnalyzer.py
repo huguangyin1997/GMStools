@@ -7,7 +7,26 @@ from PyQt6.QtCore import QThread, pyqtSignal
 
 from .CVReportAnalyzer import CVReportAnalyzer
 from .OtherReportAnalyzer import OtherReportAnalyzer
-from .AptsReportAnalyzer import AptsReportAnalyzer
+
+
+def _normalize_release_sdk(value):
+    """归一化 Release (SDK) 值用于比较：'16 (36.0)' 与 '16 (36)' 视为相同。"""
+    m = re.match(r'^\s*([^\s(]+)\s*\(([^)]+)\)\s*$', value or "")
+    if not m:
+        return ((value or "").strip(),)
+
+    def _ver(part):
+        nums = []
+        for p in part.strip().split('.'):
+            try:
+                nums.append(int(p))
+            except ValueError:
+                return (part.strip(),)
+        while len(nums) > 1 and nums[-1] == 0:
+            nums.pop()
+        return tuple(nums)
+
+    return (_ver(m.group(1)), _ver(m.group(2)))
 
 
 class ReportAnalyzer(QThread):
@@ -22,7 +41,6 @@ class ReportAnalyzer(QThread):
         self.check_apts = check_apts  # 控制是否检查APTS
         self.cv_analyzer = CVReportAnalyzer()
         self.other_analyzer = OtherReportAnalyzer()
-        self.apts_analyzer = AptsReportAnalyzer()
         self.cts_device_info_version = None
     
     def run(self):
@@ -58,10 +76,8 @@ class ReportAnalyzer(QThread):
                 self.error_occurred.emit(error_msg)
                 return
             
-            # 检查两种格式的APTS报告是否存在
-            apts_xml_exists = self.check_apts_xml_existence(pathnames)
-            gts_apts_html_exists = self.check_gts_apts_html_existence(pathnames)
-            apts_report_exists = apts_xml_exists or gts_apts_html_exists
+            # 检查APTS报告是否存在（统一走GTS / apts格式，HTML报告）
+            apts_report_exists = self.check_gts_apts_html_existence(pathnames)
             
             # 检查APTS报告存在性是否符合版本要求
             if self.check_apts and not apts_report_exists:
@@ -119,19 +135,7 @@ class ReportAnalyzer(QThread):
             else:
                 output_error.append(f"⚠️ 无法提取CTS设备信息版本")
             
-            # 1. 分析APTS报告（仅当存在XML格式时才调用AptsReportAnalyzer）
-            if self.check_apts:
-                if apts_xml_exists:
-                    output_lines, apts_errors = self.apts_analyzer.analyze_apts_reports(pathnames, output_lines, [])
-                    output_error.extend(apts_errors)
-                else:
-                    output_lines.append("💡 未找到旧版XML APTS报告，但检测到GTS/apts报告（由其他分析器处理）")
-                    output_lines.append(ReportDelimiter)
-            else:
-                output_lines.append("💡 已跳过APTS报告分析（FULL版本模式）")
-                output_lines.append(ReportDelimiter)
-            
-            # 2. 分析CTS报告（CVReportAnalyzer处理CTS_VERIFIER）
+            # 1. 分析CTS报告（CVReportAnalyzer处理CTS_VERIFIER）
             try:
                 output_lines, cts_errors = self.cv_analyzer.analyze_cv_reports(pathnames, output_lines, [])
                 output_error.extend(cts_errors)
@@ -140,8 +144,8 @@ class ReportAnalyzer(QThread):
                 output_error.append(error_msg)
                 self.error_occurred.emit(error_msg)
                 return
-            
-            # 3. 分析其他报告（GTS, STS, VTS等）—— GTS/apts将被归类为APTS
+
+            # 2. 分析其他报告（GTS, STS, VTS等）—— GTS/apts将被归类为APTS
             try:
                 output_lines, other_errors = self.other_analyzer.analyze_other_reports(pathnames, output_lines, [])
                 output_error.extend(other_errors)
@@ -150,20 +154,13 @@ class ReportAnalyzer(QThread):
                 output_error.append(error_msg)
                 self.error_occurred.emit(error_msg)
                 return
-            
+
             # 合并所有分析数据
             all_suite_plans = []
             all_fingerprints = []
             all_security_patches = []
             all_kernels = []
             all_release_sdks = []
-
-            if self.check_apts:
-                all_suite_plans.extend(self.apts_analyzer.Suite_Plan_comparison)
-                all_fingerprints.extend(self.apts_analyzer.Fingerprint_comparison)
-                all_security_patches.extend(self.apts_analyzer.Security_Patch_comparison)
-                all_kernels.extend(self.apts_analyzer.Kernel_comparison)
-                all_release_sdks.extend(self.apts_analyzer.Release_SDK_comparison)
 
             all_suite_plans.extend(self.cv_analyzer.Suite_Plan_comparison)
             all_fingerprints.extend(self.cv_analyzer.Fingerprint_comparison)
@@ -214,7 +211,7 @@ class ReportAnalyzer(QThread):
                             seen_errors.add(error_line)
                             ordered_errors.append(error_line)
 
-            # 检查Release (SDK)差异（要求严格一致）
+            # 检查Release (SDK)差异（以 CTS / cts 为基准，其它报告与它比较）
             release_sdk_reports = [
                 (all_suite_plans[i] if i < len(all_suite_plans) else "未知工具", release_sdk)
                 for i, release_sdk in enumerate(all_release_sdks) if release_sdk
@@ -225,9 +222,18 @@ class ReportAnalyzer(QThread):
                     seen_errors.add(error_line)
                     ordered_errors.append(error_line)
             else:
-                base_release_sdk = release_sdk_reports[0][1]
-                for tool_name, release_sdk in release_sdk_reports[1:]:
-                    if release_sdk != base_release_sdk:
+                # 基准：CTS / cts 报告；若未找到 CTS 报告则回退到第一条
+                base_idx = next(
+                    (i for i, (tool_name, _) in enumerate(release_sdk_reports)
+                     if tool_name.replace(" ", "").lower() == "cts/cts"),
+                    0,
+                )
+                base_release_sdk = release_sdk_reports[base_idx][1]
+                base_norm = _normalize_release_sdk(base_release_sdk)
+                for i, (tool_name, release_sdk) in enumerate(release_sdk_reports):
+                    if i == base_idx:
+                        continue
+                    if _normalize_release_sdk(release_sdk) != base_norm:
                         error_line = f"❌ {tool_name}存在有不同的Release (SDK)：\n❌ Release (SDK)\t{base_release_sdk}\n❌ Release (SDK)\t{release_sdk}"
                         if error_line not in seen_errors:
                             seen_errors.add(error_line)
@@ -295,13 +301,6 @@ class ReportAnalyzer(QThread):
             self.error_occurred.emit(error_msg)
     
     # ==================== 辅助方法 ====================
-    def check_apts_xml_existence(self, pathnames):
-        """检查是否存在XML格式的旧版APTS报告"""
-        for path in pathnames:
-            if "test_approval" in path and "test_result.xml" in path:
-                return True
-        return False
-    
     def check_gts_apts_html_existence(self, pathnames):
         """检查是否存在GTS/apts格式的HTML报告（视为新APTS报告）"""
         for path in pathnames:
@@ -451,28 +450,25 @@ class ReportAnalyzer(QThread):
         
         # 收集所有工具版本信息
         all_tool_versions = {}
-        
-        if self.check_apts:
-            self._collect_versions_from_analyzer(self.apts_analyzer, all_tool_versions)
-        
+
         self._collect_versions_from_analyzer(self.cv_analyzer, all_tool_versions)
         self._collect_versions_from_analyzer(self.other_analyzer, all_tool_versions)
         
         # 分析每个工具的最低版本
         for tool_type, versions in all_tool_versions.items():
             if versions:
-                sorted_versions = sorted(versions, key=lambda x: self._parse_build_number(x[3]))
+                # 构建号缺失（0）视为未知，排序时放到最后，避免覆盖有真实构建号的记录
+                sorted_versions = sorted(
+                    versions,
+                    key=lambda x: self._parse_build_number(x[3]) or float("inf"),
+                )
                 min_version = sorted_versions[0]
                 tool_name = min_version[1]
                 version_num = min_version[2]
                 build_num = min_version[3]
-                
-                if tool_type == "APTS":
-                    output_lines.append(f"{tool_type} ({tool_name}):")
-                    output_lines.append(f"  最低版本: {version_num}")
-                else:
-                    output_lines.append(f"{tool_type} ({tool_name}):")
-                    output_lines.append(f"  最低版本: {version_num} / {build_num}")
+
+                output_lines.append(f"{tool_type} ({tool_name}):")
+                output_lines.append(f"  最低版本: {version_num} / {build_num}")
         
         return output_lines
     

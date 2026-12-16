@@ -107,28 +107,18 @@ class WindowManager(QMainWindow):
         except Exception:
             pass
 
-    def _prewarm_webengine(self):
+    def _prewarm_native_child(self):
         """在 Windows 上通过创建原生子窗口来触发 taskbar 图标注册。
 
         Windows Shell 在首次 show 窗口时可能忽略 WM_SETICON（taskbar
         button 尚未就绪）。创建并显示一个原生子 widget 会触发 Shell 重新
         评估父窗口的 taskbar 入口，此时 restoreWindowIcon() 才能生效。
-
-        优先使用 QWebEngineView（已安装时），否则用普通 QWidget 强制
-        创建原生窗口达到同样效果。
         """
         if sys.platform != 'win32':
             return
         try:
-            view = None
-            try:
-                from PyQt6.QtWebEngineWidgets import QWebEngineView
-                view = QWebEngineView(self)
-                view.setHtml("<html></html>")
-            except ImportError:
-                # 未安装 WebEngine：用普通 QWidget 强制创建原生子窗口
-                view = QWidget(self, Qt.WindowType.Widget)
-                view.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
+            view = QWidget(self, Qt.WindowType.Widget)
+            view.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
             view.setGeometry(0, 0, 2, 2)
             view.lower()
             view.show()  # ← 触发 CreateWindowEx，Shell 重评估 taskbar
@@ -334,13 +324,6 @@ class WindowManager(QMainWindow):
                 f.write("\n")
         except Exception:
             pass
-
-    def init_webengine_pages(self):
-        """窗口亮相后、WebEngine 就绪时调用，重新加载内嵌浏览器页面"""
-        for name in ('GMSAnalysis', 'EnvironmentSetup'):
-            page = self.page_manager.get_page(name)
-            if page and hasattr(page, 'reload_webengine'):
-                page.reload_webengine()
 
     def setup_background(self):
         image_path = self.get_resource_path("Miku.jpg")
@@ -564,11 +547,9 @@ class WindowManager(QMainWindow):
         self.update_background()
         if not hasattr(self, '_icon_set'):
             self._icon_set = True
-            # 先预热 WebEngine（启动 Chromium 子进程），再恢复图标。
-            # 这与点击 GMSAnalysis/EnvironmentSetup 页面时的路径一致：
-            # QWebEngineView 创建 → Chromium 干扰 → restoreWindowIcon 修复。
+            # 先创建原生子窗口触发 taskbar 入口，再恢复图标。
             # 如果不预热，WM_SETICON 在 taskbar 按钮创建阶段发送会被静默丢弃。
-            self._prewarm_webengine()
+            self._prewarm_native_child()
             self.restoreWindowIcon()
 
     def closeEvent(self, event):

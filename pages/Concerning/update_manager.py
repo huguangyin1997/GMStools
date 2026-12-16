@@ -408,6 +408,7 @@ class UpdateManager(QObject):
 
         is_windows = sys.platform == "win32"
         keep_files = ['config.ini']
+        keep_dirs = ['unlock']  # 保留本地 unlock 工具目录，不被更新包覆盖
 
         if is_windows:
             log_file = os.path.join(self.temp_dir, "update.log")
@@ -416,6 +417,8 @@ class UpdateManager(QObject):
                 src = new_files_dir.replace('/', '\\')
                 dst = install_dir.replace('/', '\\')
                 exclude_options = ' '.join([f'/XF "{file}"' for file in keep_files])
+                if keep_dirs:
+                    exclude_options += ' ' + ' '.join([f'/XD "{d}"' for d in keep_dirs])
                 f.write(f"""@echo off
 chcp 65001 >nul
 setlocal enabledelayedexpansion
@@ -581,6 +584,10 @@ echo "开始复制文件..."
 for item in *; do
     if [[ "$item" == "config.ini" ]]; then
         echo "  跳过 config.ini（保留用户配置）"
+        continue
+    fi
+    if [[ "$item" == "unlock" ]]; then
+        echo "  跳过 unlock（保留本地解锁工具目录）"
         continue
     fi
     echo "  复制: $item -> {install_dir}/"
