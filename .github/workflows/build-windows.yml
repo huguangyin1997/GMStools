@@ -20,11 +20,21 @@ jobs:
       PYTHONIOENCODING: 'utf-8'
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      # 未配置 Secret 时给出明确报错，而不是 checkout 报 "Input required and not supplied: token"
+      - name: Check BUILD_REPO_TOKEN secret
+        env:
+          BUILD_REPO_TOKEN: ${{ secrets.BUILD_REPO_TOKEN }}
+        run: |
+          if ([string]::IsNullOrEmpty($env:BUILD_REPO_TOKEN)) {
+            Write-Host "::error::未配置仓库 Secret BUILD_REPO_TOKEN，无法拉取私有打包脚本仓库 GMStools-Build-Pack。请在 Settings -> Secrets and variables -> Actions 中添加。"
+            exit 1
+          }
 
       # 打包脚本保存在私有仓库 GMStools-Build-Pack，用 BUILD_REPO_TOKEN 拉取到 build-scripts/
       - name: Checkout build script (private repo)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: huguangyin1997/GMStools-Build-Pack
           token: ${{ secrets.BUILD_REPO_TOKEN }}
@@ -34,7 +44,7 @@ jobs:
         run: Copy-Item build-scripts/build_all_platforms-onefile.py .
 
       - name: Setup Python 3.13
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.13'
           cache: 'pip'
@@ -48,7 +58,7 @@ jobs:
         run: python build_all_platforms-onefile.py
 
       - name: Upload GMStools-windows.zip
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: GMStools-windows
           path: GMStools-windows.zip
