@@ -143,7 +143,7 @@ GMStools/
 
 ## 联系方式
 
-- **GitHub**: [huguangyin1997-collab/GMStools](https://github.com/huguangyin1997-collab/GMStools)
+- **GitHub**: [huguangyin1997/GMStools](https://github.com/huguangyin1997/GMStools.git)
 - **问题反馈**: 请在 GitHub Issues 提交
 
 ---
