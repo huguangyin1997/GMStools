@@ -1,0 +1,55 @@
+name: Build Windows
+
+# 手动触发：Actions 页面 -> Build Windows -> Run workflow
+# 打 tag（v*）推送时自动触发（与 Linux 构建同时进行）
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    env:
+      # Windows runner 默认 cp1252，脚本输出含中文/emoji，必须强制 UTF-8
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: 'utf-8'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 打包脚本保存在私有仓库 GMStools-Build-Pack，用 BUILD_REPO_TOKEN 拉取到 build-scripts/
+      - name: Checkout build script (private repo)
+        uses: actions/checkout@v4
+        with:
+          repository: huguangyin1997/GMStools-Build-Pack
+          token: ${{ secrets.BUILD_REPO_TOKEN }}
+          path: build-scripts
+
+      - name: Copy build script into workspace root
+        run: Copy-Item build-scripts/build_all_platforms-onefile.py .
+
+      - name: Setup Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: 'pip'
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Build Windows onefile package
+        run: python build_all_platforms-onefile.py
+
+      - name: Upload GMStools-windows.zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: GMStools-windows
+          path: GMStools-windows.zip
+          if-no-files-found: error
