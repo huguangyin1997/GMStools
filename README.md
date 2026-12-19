@@ -37,7 +37,7 @@ GMStools 是一款面向 Android 设备测试、调试与刷机的桌面工具�
 ### 1. 克隆仓库
 
 ```bash
-git clone https://github.com/huguangyin1997-collab/GMStools.git
+git clone https://github.com/huguangyin1997/GMStools.git
 cd GMStools
 ```
 
