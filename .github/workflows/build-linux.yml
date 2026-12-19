@@ -19,22 +19,22 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      # 未配置 Secret 时给出明确报错，而不是 checkout 报 "Input required and not supplied: token"
-      - name: Check BUILD_REPO_TOKEN secret
+      # 未配置 Secret 时给出明确报错，而不是 checkout 报晦涩的认证失败
+      - name: Check BUILD_REPO_DEPLOY_KEY secret
         env:
-          BUILD_REPO_TOKEN: ${{ secrets.BUILD_REPO_TOKEN }}
+          BUILD_REPO_DEPLOY_KEY: ${{ secrets.BUILD_REPO_DEPLOY_KEY }}
         run: |
-          if [ -z "$BUILD_REPO_TOKEN" ]; then
-            echo "::error::未配置仓库 Secret BUILD_REPO_TOKEN，无法拉取私有打包脚本仓库 GMStools-Build-Pack。请在 Settings -> Secrets and variables -> Actions 中添加。"
+          if [ -z "$BUILD_REPO_DEPLOY_KEY" ]; then
+            echo "::error::未配置仓库 Secret BUILD_REPO_DEPLOY_KEY，无法拉取私有打包脚本仓库 GMStools-Build-Pack。请在 GMStools-Build-Pack 的 Settings -> Deploy keys 添加公钥，并把私钥内容存到本仓库 Settings -> Secrets and variables -> Actions 的 BUILD_REPO_DEPLOY_KEY。"
             exit 1
           fi
 
-      # 打包脚本保存在私有仓库 GMStools-Build-Pack，用 BUILD_REPO_TOKEN 拉取到 build-scripts/
+      # 打包脚本保存在私有仓库 GMStools-Build-Pack，用该仓库的只读 Deploy key 拉取到 build-scripts/
       - name: Checkout build script (private repo)
         uses: actions/checkout@v7
         with:
           repository: huguangyin1997/GMStools-Build-Pack
-          token: ${{ secrets.BUILD_REPO_TOKEN }}
+          ssh-key: ${{ secrets.BUILD_REPO_DEPLOY_KEY }}
           path: build-scripts
 
       - name: Copy build script into workspace root
